@@ -1,0 +1,627 @@
+"""AI Player: each instance is an independent AI with its own LLM context."""
+
+from __future__ import annotations
+
+import re
+
+from llm.client import get_llm_client
+from players.base import BasePlayer
+from game.state import Player, GameState, Speech, Vote
+from game.roles import RoleType, Team, ROLE_DISPLAY, TEAM_DISPLAY
+
+
+def _build_game_context(state: GameState, player: Player) -> str:
+    """Build game context visible to this player."""
+    lines = []
+    lines.append(f"当前是第 {state.day_number} 天")
+    lines.append(f"存活玩家: {state.get_alive_ids()}")
+
+    # Public night history (deaths only, no role-specific info)
+    deaths = []
+    for nr in state.night_history:
+        deaths.extend(nr.deaths)
+    if deaths:
+        lines.append(f"夜晚出局记录: {deaths}")
+
+    # Public day history (who was eliminated by vote)
+    eliminations = []
+    for dr in state.day_history:
+        if dr.eliminated:
+            eliminations.append(dr.eliminated)
+    if eliminations:
+        lines.append(f"投票出局记录: {eliminations}")
+
+    return "\n".join(lines)
+
+
+def _build_role_context(state: GameState, player: Player) -> str:
+    """Build role-specific context that only this player should know."""
+    lines = []
+
+    if player.role == RoleType.WEREWOLF:
+        fellow_wolves = [p.player_id for p in state.get_alive_werewolves() if p.player_id != player.player_id]
+        all_wolves = [p.player_id for p in state.get_werewolves()]
+        lines.append(f"你的狼队友是: {all_wolves}")
+        lines.append(f"存活的狼队友: {fellow_wolves}")
+
+    elif player.role == RoleType.SEER:
+        checks = []
+        for nr in state.night_history:
+            if nr.seer_target is not None and nr.seer_result:
+                checks.append(f"第{nr.night}夜查验 {nr.seer_target} 号 → {nr.seer_result}")
+        if checks:
+            lines.append("你的查验记录:")
+            for c in checks:
+                lines.append(f"  - {c}")
+
+    elif player.role == RoleType.WITCH:
+        lines.append(f"解药: {'有' if state.witch_has_save else '已用'}")
+        lines.append(f"毒药: {'有' if state.witch_has_poison else '已用'}")
+
+    elif player.role == RoleType.GUARD:
+        if state.guard_last_protected is not None:
+            lines.append(f"上一晚守护的玩家: {state.guard_last_protected} 号（不能连续两晚守护同一人）")
+
+    return "\n".join(lines)
+
+
+def _build_speech_context(speeches: list[Speech]) -> str:
+    """Build context from previous speeches."""
+    if not speeches:
+        return "（还没有人发言）"
+    lines = []
+    for s in speeches:
+        lines.append(f"{s.player_name}: \"{s.content}\"")
+    return "\n".join(lines)
+
+
+def _parse_response(text: str, key: str) -> str | None:
+    """Parse a KEY: value line from AI response."""
+    # Try multiline value
+    pattern = rf'{key}:\s*(.+?)(?:\n\w+:|$)'
+    match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    # Try single line
+    for line in text.split("\n"):
+        if line.strip().lower().startswith(f"{key.lower()}:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+class AIPlayer(BasePlayer):
+    """An AI player driven by Claude API with independent context."""
+
+    async def _chat(self, system: str, message: str) -> str:
+        client = get_llm_client()
+        return await client.chat_async(system, message)
+
+    def _get_system_prompt(self) -> str:
+        role_name = ROLE_DISPLAY.get(self.role, self.role.value)
+        team_name = TEAM_DISPLAY.get(self.player.team, "")
+        return (
+            f"你是狼人杀游戏中的 {self.player.player_id} 号玩家，你的身份是【{role_name}】，属于{team_name}。\n"
+            f"你的名字是 {self.player.name}。\n"
+            f"你需要根据自己的身份和已知信息做出决策。\n"
+            f"请像一个真实的狼人杀玩家一样思考和发言，不要说自己是AI。\n"
+            f"发言要简短（2-5句话），用中文。\n"
+            f"严格按照要求的格式输出回复。"
+        )
+
+    # ==================== Night Actions ====================
+
+    async def act_at_night(self) -> dict:
+        if self.role == RoleType.WEREWOLF:
+            return await self._werewolf_night()
+        elif self.role == RoleType.SEER:
+            return await self._seer_night()
+        elif self.role == RoleType.WITCH:
+            return await self._witch_night()
+        elif self.role == RoleType.GUARD:
+            return await self._guard_night()
+        else:
+            return {"action": "none"}
+
+    async def _werewolf_night(self) -> dict:
+        alive_ids = self.state.get_alive_ids()
+        werewolf_ids = [p.player_id for p in self.state.get_alive_werewolves()]
+        valid_targets = [i for i in alive_ids if i not in werewolf_ids]
+
+        if not valid_targets:
+            return {"action": "kill", "target": None}
+
+        # Include previous werewolf suggestions made this night
+        prev_suggestions = ""
+        if hasattr(self, '_night_suggestions'):
+            prev_suggestions = "\n".join(
+                f"狼队友 {s['player_id']} 号建议击杀 {s['target']} 号: {s['reason']}"
+                for s in self._night_suggestions
+            )
+
+        prompt = f"""你是狼人，现在是第 {self.state.day_number} 夜。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以击杀的目标: {valid_targets}
+{prev_suggestions if prev_suggestions else ""}
+
+请选择今夜要击杀的目标。考虑:
+- 谁可能是神职（预言家、女巫、守卫）？
+- 谁在白天发言中比较可疑（可能是神职在带节奏）？
+- 避免暴露狼队友
+
+回复格式:
+REASONING: <你的分析>
+TARGET: <目标玩家编号>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        target_str = _parse_response(response, "TARGET")
+        reasoning = _parse_response(response, "REASONING") or ""
+
+        try:
+            target = int(target_str) if target_str else None
+        except ValueError:
+            target = None
+
+        return {"action": "kill", "target": target, "reasoning": reasoning, "response": response}
+
+    async def _seer_night(self) -> dict:
+        alive_ids = self.state.get_alive_ids()
+        # Don't check self
+        valid_targets = [i for i in alive_ids if i != self.player_id]
+
+        # Exclude already-checked players
+        already_checked = set()
+        for nr in self.state.night_history:
+            if nr.seer_target is not None:
+                already_checked.add(nr.seer_target)
+        valid_targets = [i for i in valid_targets if i not in already_checked]
+
+        if not valid_targets:
+            return {"action": "check", "target": None}
+
+        prompt = f"""你是预言家，现在是第 {self.state.day_number} 夜。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以查验的目标: {valid_targets}
+
+请选择今夜要查验的目标。考虑:
+- 谁在白天发言最可疑？
+- 优先查验那些身份不明的玩家
+
+回复格式:
+REASONING: <你的分析>
+CHECK: <目标玩家编号>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        check_str = _parse_response(response, "CHECK")
+        reasoning = _parse_response(response, "REASONING") or ""
+
+        try:
+            target = int(check_str) if check_str else None
+        except ValueError:
+            target = None
+
+        return {"action": "check", "target": target, "reasoning": reasoning, "response": response}
+
+    async def _witch_night(self) -> dict:
+        werewolf_target = None
+        if self.state.night_record:
+            werewolf_target = self.state.night_record.werewolf_target
+
+        prompt = f"""你是女巫，现在是第 {self.state.day_number} 夜。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+今晚狼人击杀了 {werewolf_target} 号玩家。
+
+你可以选择:
+- 使用解药救活 {werewolf_target} 号（如果你还有解药）
+- 使用毒药毒杀任意一名存活玩家（如果你还有毒药）
+- 不使用任何药
+- ⚠️ 重要：12人局女巫全程不可自救！如果狼人击杀了你，你不能使用解药救自己。
+- 注意：一晚上最多使用一瓶药
+
+回复格式:
+REASONING: <你的分析>
+ACTION: SAVE / POISON / NOTHING
+{'POISON_TARGET: <目标玩家编号>' if self.state.witch_has_poison else ''}
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        action_str = _parse_response(response, "ACTION") or "NOTHING"
+        reasoning = _parse_response(response, "REASONING") or ""
+
+        action = action_str.upper().strip()
+        poison_target = None
+        if "POISON" in action:
+            action = "poison"
+            poison_str = _parse_response(response, "POISON_TARGET")
+            try:
+                poison_target = int(poison_str) if poison_str else None
+            except ValueError:
+                poison_target = None
+        elif "SAVE" in action:
+            action = "save"
+        else:
+            action = "none"
+
+        return {
+            "action": action,
+            "poison_target": poison_target,
+            "reasoning": reasoning,
+            "response": response,
+        }
+
+    async def _guard_night(self) -> dict:
+        # 首夜空守：避免与女巫解药冲突导致奶穿
+        if self.state.is_first_night and self.state.day_number == 1:
+            return {"action": "protect", "target": None, "reasoning": "首夜空守，避免奶穿"}
+
+        alive_ids = self.state.get_alive_ids()
+        last = self.state.guard_last_protected
+        valid_targets = [i for i in alive_ids if i != last]
+
+        prompt = f"""你是守卫，现在是第 {self.state.day_number} 夜。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以守护的目标: {valid_targets}
+（不能连续两晚守护同一人）
+
+请选择今夜要守护的目标。考虑:
+- 谁最可能是狼人的击杀目标（预言家、女巫等重要的神职）？
+- 可以守护自己
+- 注意：如果你守护的目标与女巫解药为同一人，该玩家会死亡（奶穿）！
+
+回复格式:
+REASONING: <你的分析>
+PROTECT: <目标玩家编号>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        protect_str = _parse_response(response, "PROTECT")
+        reasoning = _parse_response(response, "REASONING") or ""
+
+        try:
+            target = int(protect_str) if protect_str else None
+        except ValueError:
+            target = None
+
+        return {"action": "protect", "target": target, "reasoning": reasoning, "response": response}
+
+    # ==================== Day Actions ====================
+
+    async def speak_at_day(self, previous_speeches: list[Speech]) -> str:
+        role_hint = self._get_speak_role_hint()
+        prompt = f"""你是{ROLE_DISPLAY.get(self.role, '')}，现在是第 {self.state.day_number} 天白天发言环节。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+之前的发言:
+{_build_speech_context(previous_speeches)}
+
+现在轮到你发言。{role_hint}
+
+回复格式:
+REASONING: <你为什么这样说，你的策略是什么>
+SPEECH: <你的发言内容>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        speech = _parse_response(response, "SPEECH")
+        if not speech:
+            speech = response.strip()
+        # Store reasoning for logging
+        self._last_reasoning = _parse_response(response, "REASONING") or ""
+        return speech
+
+    def _get_speak_role_hint(self) -> str:
+        """Get role-specific speaking instructions."""
+        if self.role == RoleType.SEER:
+            # Build explicit check report
+            checks = []
+            for nr in self.state.night_history:
+                if nr.seer_target is not None and nr.seer_result:
+                    result_cn = "狼人（查杀）" if nr.seer_result == "evil" else "好人（金水）"
+                    checks.append(f"第{nr.night}夜查验了 {nr.seer_target} 号 → {result_cn}")
+            check_text = "\n".join(checks) if checks else "（你还没有查验过任何人）"
+
+            return f"""你是预言家，游戏系统给你的查验结果是绝对真实的，你必须如实报告！
+
+你的查验记录（系统提供，100%准确）：
+{check_text}
+
+发言要求：
+- 必须准确报出你查验了谁、结果是金水还是查杀
+- 报清楚你的警徽流（今晚验谁、明晚验谁）
+- 说明你选验这个人的理由
+- 如果有人跟你对跳预言家，要指出对方的逻辑漏洞
+- 不要伪造查验信息！你说的话必须和系统提供的查验记录一致"""
+
+        elif self.role == RoleType.WEREWOLF:
+            return """你是狼人，要伪装成好人。
+- 像村民一样分析局势，可以适度踩别人（包括狼队友）
+- 可以假装怀疑真预言家，帮悍跳狼队友拉票
+- 不要暴露狼队友身份
+- 发言要自然，2-5句话"""
+
+        elif self.role == RoleType.WITCH:
+            return """你是女巫。
+- 根据局势决定是否暴露身份
+- 如果用了药（救人或毒人），可以适当透露信息帮助好人
+- 如果有人跳女巫，要判断真假并考虑是否对跳
+- 2-5句话"""
+
+        elif self.role == RoleType.HUNTER:
+            return """你是猎人。
+- 前期可以暗示身份来威慑狼人（但不要明跳以免被刀）
+- 分析局势，帮好人找狼
+- 2-5句话"""
+
+        elif self.role == RoleType.GUARD:
+            return """你是守卫，不要暴露身份。
+- 伪装成村民分析局势
+- 不能透露你守护了谁
+- 2-5句话"""
+
+        else:
+            return """你是村民，没有特殊能力。
+- 认真分析每个人的发言，找出逻辑漏洞
+- 分辨真假预言家是最重要的任务
+- 投票要有自己的判断，不要盲目跟风
+- 2-5句话"""
+
+    def _get_last_reasoning(self) -> str:
+        return getattr(self, '_last_reasoning', '')
+
+    async def vote_at_day(self, speeches: list[Speech]) -> int:
+        alive_ids = self.state.get_alive_ids()
+
+        prompt = f"""你是{ROLE_DISPLAY.get(self.role, '')}，现在是第 {self.state.day_number} 天投票环节。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+今天的发言:
+{_build_speech_context(speeches)}
+
+可以投票的目标: {alive_ids}（输入 0 表示弃票）
+
+请根据发言内容和你的身份决定投票给谁（2-3句话说明理由）。
+
+回复格式:
+REASONING: <你为什么投给这个人>
+VOTE: <目标玩家编号，或 0 弃票>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        vote_str = _parse_response(response, "VOTE")
+        self._last_vote_reasoning = _parse_response(response, "REASONING") or ""
+
+        try:
+            vote = int(vote_str) if vote_str else 0
+        except ValueError:
+            vote = 0
+
+        return vote
+
+    def _get_last_vote_reasoning(self) -> str:
+        return getattr(self, '_last_vote_reasoning', '')
+
+    # ==================== Sheriff Election ====================
+
+    async def run_for_sheriff(self) -> bool:
+        """Decide whether to 上警 (run) or 警下 (not run). Role-weighted random."""
+        import random
+        weights = {
+            RoleType.WEREWOLF: 0.50,   # 狼人积极上警（悍跳）
+            RoleType.SEER: 0.80,       # 预言家几乎必须上警
+            RoleType.WITCH: 0.30,
+            RoleType.HUNTER: 0.25,
+            RoleType.GUARD: 0.15,
+            RoleType.VILLAGER: 0.20,
+        }
+        chance = weights.get(self.role, 0.2)
+        return random.random() < chance
+
+    async def speak_for_sheriff(self, previous_speeches: list[Speech]) -> str:
+        """Give a sheriff campaign speech."""
+        badge_flow_hint = ""
+        if self.role == RoleType.SEER:
+            badge_flow_hint = (
+                "\n你作为预言家，请在发言中包含警徽流（例如：先验A号再验B号）。"
+                "\n警徽流规则：死后给金水=验的好人，撕警徽=验的狼人。"
+            )
+
+        prompt = f"""你是{ROLE_DISPLAY.get(self.role, '')}，现在是警长竞选环节。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+之前的竞选发言:
+{_build_speech_context(previous_speeches)}
+
+你正在竞选警长。请发表你的竞选宣言（2-4句话，用中文）：
+- 说明你为什么适合当警长
+- 暗示你的身份（如果是预言家应该明确跳出来报查验结果）
+- 说明你当选后会怎么带领大家找狼人
+{badge_flow_hint}
+
+回复格式:
+SPEECH: <你的发言内容>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        speech = _parse_response(response, "SPEECH")
+        if not speech:
+            speech = response.strip()
+        return speech
+
+    async def withdraw_from_sheriff(self, speeches: list[Speech]) -> bool:
+        """Decide whether to 退水 (withdraw from sheriff election)."""
+        prompt = f"""你是{ROLE_DISPLAY.get(self.role, '')}，现在是警长竞选退水环节。
+你刚才参加了警长竞选并发了言。
+
+竞选发言:
+{_build_speech_context(speeches)}
+
+你可以选择退水（退出竞选）。退水后你失去投票权。
+- 如果你是狼人悍跳，被真预言家压制了，可以考虑退水
+- 如果你是好人诈身份，达到了目的就可以退水
+- 如果你是预言家，一般不应退水
+
+回复格式:
+WITHDRAW: YES / NO
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        withdraw_str = _parse_response(response, "WITHDRAW")
+        return (withdraw_str or "").upper().startswith("Y")
+
+    async def vote_for_sheriff(self, speeches: list[Speech], candidates: list[int]) -> int:
+        """Vote for a sheriff candidate. Only 警下 players vote."""
+        prompt = f"""你是{ROLE_DISPLAY.get(self.role, '')}，现在是警长竞选投票环节。
+你是警下玩家，负责投票选警长。
+{_build_game_context(self.state, self.player)}
+
+候选人发言:
+{_build_speech_context(speeches)}
+
+候选人: {candidates}
+
+请投票选出一位警长。考虑谁的发言最可信，谁最像真预言家。
+
+回复格式:
+REASONING: <你的分析>
+VOTE: <目标玩家编号>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        vote_str = _parse_response(response, "VOTE")
+        try:
+            vote = int(vote_str) if vote_str else candidates[0]
+        except ValueError:
+            vote = candidates[0]
+        return vote
+
+    # ==================== Self-detonation (自爆) ====================
+
+    async def decide_explode(self) -> bool:
+        """Werewolf decides whether to self-detonate."""
+        if self.role != RoleType.WEREWOLF:
+            return False
+
+        prompt = f"""你是狼人，现在可以考虑自爆（直接翻牌出局，跳过白天进入黑夜）。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+自爆的时机：
+- 悍跳预言家快被识破时
+- 队友即将被投票出局时
+- 在警上阶段自爆可以吞警徽
+- 单爆暂停竞选入夜，双爆本局无警徽
+
+现在是否自爆？
+
+回复格式:
+EXPLODE: YES / NO
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        explode_str = _parse_response(response, "EXPLODE")
+        return (explode_str or "").upper().startswith("Y")
+
+    # ==================== Last Words (遗言) ====================
+
+    async def give_last_words(self) -> str:
+        """Give last words when eliminated."""
+        prompt = f"""你被淘汰了！这是你的遗言。
+你的身份是{ROLE_DISPLAY.get(self.role, '')}。
+{_build_game_context(self.state, self.player)}
+
+请留下遗言（2-4句话，用中文）。你可以：
+- 公布自己的身份
+- 指出你怀疑的狼人
+- 给好人阵营建议
+- 如果你是预言家，通报你的查验结果
+
+回复格式:
+LAST_WORDS: <你的遗言>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        words = _parse_response(response, "LAST_WORDS")
+        if not words:
+            words = response.strip()
+        return words
+
+    # ==================== Sheriff Badge Passing ====================
+
+    async def pass_sheriff_badge(self) -> int:
+        """Pass sheriff badge when dying. Returns player_id or 0 to tear up."""
+        alive_ids = self.state.get_alive_ids()
+        # Cannot pass to self
+        valid = [i for i in alive_ids if i != self.player_id]
+
+        prompt = f"""你是警长，即将出局。你需要决定将警徽移交给谁（或撕掉警徽）。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以移交的目标: {valid}
+输入 0 表示撕掉警徽（本局不再有警长）。
+
+如果你有验人信息，可以通过警徽传递：
+- 验的好人（金水）→ 把警徽给他
+- 验的狼人（查杀）→ 撕警徽或给外置位好人
+
+回复格式:
+REASONING: <你的分析>
+PASS_TO: <目标玩家编号，或 0 撕警徽>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        pass_str = _parse_response(response, "PASS_TO")
+        try:
+            target = int(pass_str) if pass_str else 0
+        except ValueError:
+            target = 0
+        return target
+
+    # ==================== Sheriff Speaking Direction ====================
+
+    async def choose_speak_direction(self, death_player_id: int | None) -> str:
+        """Choose speaking direction: 死左 or 死右."""
+        if death_player_id is None:
+            return "right"
+
+        prompt = f"""你是警长，现在是第 {self.state.day_number} 天白天。
+{_build_game_context(self.state, self.player)}
+昨夜死亡: {death_player_id} 号
+
+请决定发言顺序：
+- 死左: 从死者左手边（编号小的一侧）开始发言
+- 死右: 从死者右手边（编号大的一侧）开始发言
+
+回复格式:
+DIRECTION: LEFT / RIGHT
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        direction_str = _parse_response(response, "DIRECTION")
+        return "left" if (direction_str or "").upper().startswith("L") else "right"
+
+    # ==================== Hunter Special ====================
+
+    async def hunter_shoot(self) -> int | None:
+        """Hunter chooses a target to shoot when eliminated."""
+        alive_ids = self.state.get_alive_ids()
+
+        prompt = f"""你是猎人，你被淘汰了！现在可以开枪带走一名玩家。
+{_build_game_context(self.state, self.player)}
+
+可以选择的目标: {alive_ids}
+
+请选择开枪带走的目标。如果你不想开枪，输入 0。
+
+回复格式:
+REASONING: <你的分析>
+SHOOT: <目标玩家编号，或 0 不开枪>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        shoot_str = _parse_response(response, "SHOOT")
+
+        try:
+            target = int(shoot_str) if shoot_str else None
+        except ValueError:
+            target = None
+
+        return target
