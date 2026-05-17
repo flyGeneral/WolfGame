@@ -1,0 +1,2 @@
+# WolfGame
+AI Wolf Game
