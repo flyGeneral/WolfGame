@@ -16,11 +16,13 @@ from ui import cli
 
 async def main():
     # Check API key
-    from config import DEEPSEEK_API_KEY
-    if not DEEPSEEK_API_KEY:
-        cli.console.print("[red]❌ 请设置环境变量 DEEPSEEK_API_KEY[/red]")
-        cli.console.print("[dim]export DEEPSEEK_API_KEY=your_key_here[/dim]")
+    from config import API_KEY, LLM_PROVIDER, PROVIDER_NAME, MODEL, ENV_VAR_NAME
+    if not API_KEY:
+        cli.console.print(f"[red]❌ 未配置 {PROVIDER_NAME} 的 API Key[/red]")
+        cli.console.print(f"[dim]请设置环境变量 {ENV_VAR_NAME}，或在 config/{LLM_PROVIDER}.py 中直接填写[/dim]")
+        cli.console.print(f"[dim]export {ENV_VAR_NAME}=your_key_here[/dim]")
         sys.exit(1)
+    cli.console.print(f"[info]🤖 本局 AI: {PROVIDER_NAME} · {MODEL}[/info]")
 
     # Get player name
     cli.console.print("[bold]请输入你的名字:[/bold] ", end="")
