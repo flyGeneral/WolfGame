@@ -80,6 +80,9 @@ class DayRecord:
     votes: list[Vote] = field(default_factory=list)
     eliminated: Optional[int] = None
     hunter_shot: Optional[int] = None
+    # LLM-generated per-player stance summary of this day's public discussion.
+    # Carried into later days' AI context as cross-day memory (see _build_game_context).
+    summary: Optional[str] = None
 
 
 @dataclass
@@ -112,6 +115,10 @@ class GameState:
 
     # Sheriff
     sheriff_id: Optional[int] = None
+
+    # Sheriff election speeches (day-1 campaign + PK), persisted for AI memory & 战报
+    campaign_speeches: list[Speech] = field(default_factory=list)
+    election_summary: Optional[str] = None
 
     # Werewolf self-detonation (自爆) tracking
     werewolf_exploded_count: int = 0  # count during sheriff election

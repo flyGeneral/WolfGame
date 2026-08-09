@@ -31,6 +31,19 @@ def _build_game_context(state: GameState, player: Player) -> str:
     if eliminations:
         lines.append(f"投票出局记录: {eliminations}")
 
+    # Cross-day memory #1: day-1 sheriff election (who jumped seer, badge flow, withdrawals).
+    if state.election_summary:
+        lines.append(f"警长竞选发言摘要:\n{state.election_summary}")
+
+    # Cross-day memory #2: per-player stance summaries of past days' discussions.
+    # These are generated once at the end of each day (see engine._finalize_day_record)
+    # so later days can recall who claimed what / suspects whom without re-injecting
+    # every raw speech (token-cheap). The current day's speeches are still passed
+    # separately via _build_speech_context, so they are not duplicated here.
+    for dr in state.day_history:
+        if dr.summary:
+            lines.append(f"第{dr.day}天发言立场摘要:\n{dr.summary}")
+
     return "\n".join(lines)
 
 

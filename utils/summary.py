@@ -95,6 +95,21 @@ def generate_summary(state: GameState, logger: GameLogger, output_dir: str = "da
             lines.append(f"- 💤 平安夜")
         lines.append(f"")
 
+    # Sheriff election detail (day 1)
+    if state.campaign_speeches:
+        lines.append(f"## 🏅 警长竞选（第1天）")
+        lines.append(f"")
+        lines.append(f"#### 竞选发言")
+        for s in state.campaign_speeches:
+            lines.append(f"- **{s.player_name}**: \"{s.content}\"")
+        lines.append(f"")
+        if state.election_summary:
+            lines.append(f"#### 🧠 AI 记忆摘要（供后续天数回顾）")
+            lines.append(f"")
+            for ln in state.election_summary.splitlines():
+                lines.append(f"> {ln}")
+            lines.append(f"")
+
     # Day history detail
     lines.append(f"## ☀️ 白天详情")
     lines.append(f"")
@@ -105,6 +120,12 @@ def generate_summary(state: GameState, logger: GameLogger, output_dir: str = "da
             lines.append(f"#### 发言")
             for s in dr.speeches:
                 lines.append(f"- **{s.player_name}**: \"{s.content}\"")
+            lines.append(f"")
+        if dr.summary:
+            lines.append(f"#### 🧠 AI 记忆摘要（供后续天数回顾）")
+            lines.append(f"")
+            for ln in dr.summary.splitlines():
+                lines.append(f"> {ln}")
             lines.append(f"")
         if dr.votes:
             lines.append(f"#### 投票")

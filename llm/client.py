@@ -17,11 +17,11 @@ class LLMClient:
         )
         self.model = MODEL
 
-    def chat(self, system_prompt: str, user_message: str) -> str:
+    def chat(self, system_prompt: str, user_message: str, max_tokens: int = AI_MAX_TOKENS) -> str:
         """Send a single-turn chat and return the response text."""
         response = self.client.chat.completions.create(
             model=self.model,
-            max_tokens=AI_MAX_TOKENS,
+            max_tokens=max_tokens,
             temperature=AI_TEMPERATURE,
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -30,11 +30,11 @@ class LLMClient:
         )
         return response.choices[0].message.content
 
-    async def chat_async(self, system_prompt: str, user_message: str) -> str:
+    async def chat_async(self, system_prompt: str, user_message: str, max_tokens: int = AI_MAX_TOKENS) -> str:
         """Async version of chat."""
         import asyncio
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self.chat, system_prompt, user_message)
+        return await loop.run_in_executor(None, self.chat, system_prompt, user_message, max_tokens)
 
 
 # Singleton

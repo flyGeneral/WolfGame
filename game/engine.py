@@ -13,6 +13,7 @@ from players.human import HumanPlayer
 from players.base import BasePlayer
 from utils.logger import GameLogger
 from utils.summary import generate_summary
+from utils.day_summary import summarize_day, summarize_sheriff_election
 from ui import cli
 from config import ROLE_DISTRIBUTION, TOTAL_PLAYERS, LOG_DIR
 
@@ -150,8 +151,8 @@ class GameEngine:
 
         cli.print_sheriff_candidates(on_stage)
 
-        # ② 警上发言
-        campaign_speeches: list[Speech] = []
+        # ② 警上发言 (persisted on state.campaign_speeches for AI memory & 战报)
+        campaign_speeches = self.state.campaign_speeches
         random.shuffle(on_stage)
 
         for candidate in on_stage:
@@ -225,6 +226,7 @@ class GameEngine:
                     content = await agent.speak_for_sheriff(pk_speeches)
                     s = Speech(day=0, player_id=c.player_id, player_name=c.name, content=content)
                     pk_speeches.append(s)
+                    campaign_speeches.append(s)  # also persist PK speeches for AI memory
                     if not c.is_human:
                         cli.print_speech(s)
 
@@ -365,6 +367,7 @@ class GameEngine:
         # Day 1: 上警竞选（京城大师赛: 天亮先竞选警长，不直接宣布死讯）
         if day_num == 1:
             await self.sheriff_election()
+            await self._finalize_election()  # summarize election speeches for AI memory
             if self.state.check_win():
                 return
 
@@ -446,6 +449,8 @@ class GameEngine:
 
         # Self-detonation before voting
         if await self._check_werewolf_explode(is_sheriff_phase=False):
+            # The discussion still happened publicly — persist it for AI memory before ending the day.
+            await self._finalize_day_record(day_record)
             return
 
         # Voting
@@ -500,7 +505,7 @@ class GameEngine:
             if self.state.sheriff_id == eliminated_id:
                 await self._pass_sheriff_badge(eliminated_id)
 
-        self.state.day_history.append(day_record)
+        await self._finalize_day_record(day_record)
         await asyncio.sleep(0.5)
 
     # ==================== Helpers ====================
@@ -591,6 +596,38 @@ class GameEngine:
                 await self._pass_sheriff_badge(target)
         else:
             cli.console.print("[dim]猎人选择了不开枪[/dim]")
+
+    async def _finalize_day_record(self, day_record: DayRecord):
+        """Generate the AI cross-day memory summary for this day's discussion, then persist the record.
+
+        Summarizing once per day (shared by all AIs) is far cheaper than re-injecting every raw
+        speech on later days. Generation failures are non-fatal — we just log and move on, so a
+        flaky LLM call can never break the game flow.
+        """
+        if day_record.speeches:
+            try:
+                day_record.summary = await summarize_day(self.state, day_record)
+                if day_record.summary:
+                    self.logger.log(day_record.day, "day",
+                                    f"【AI记忆】第{day_record.day}天发言立场摘要:\n{day_record.summary}")
+            except Exception as e:
+                self.logger.log(day_record.day, "day", f"（第{day_record.day}天发言总结生成失败: {e}）")
+        self.state.day_history.append(day_record)
+
+    async def _finalize_election(self):
+        """Generate the AI memory summary for the day-1 sheriff election speeches.
+
+        Called right after sheriff_election() returns, so the sheriff result is already known and
+        can be folded into the summary. Failures are non-fatal.
+        """
+        if not self.state.campaign_speeches:
+            return
+        try:
+            self.state.election_summary = await summarize_sheriff_election(self.state)
+            if self.state.election_summary:
+                self.logger.log(1, "sheriff", f"【AI记忆】警长竞选发言立场摘要:\n{self.state.election_summary}")
+        except Exception as e:
+            self.logger.log(1, "sheriff", f"（警长竞选发言总结生成失败: {e}）")
 
     def end_game(self):
         self.state.phase = GamePhase.GAME_OVER
