@@ -4,3 +4,5 @@
 # 含真实 API key 的提供方配置（用 config/*.example.py 作模板）
 config/zhipu.py
 config/deepseek.py
+# 对局战报（运行时自动生成，不纳入版本库）
+data/game_logs/
