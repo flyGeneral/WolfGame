@@ -513,19 +513,36 @@ VOTE: <目标玩家编号>
     # ==================== Self-detonation (自爆) ====================
 
     async def decide_explode(self) -> bool:
-        """Werewolf decides whether to self-detonate."""
+        """Werewolf decides whether to self-detonate (自爆)."""
         if self.role != RoleType.WEREWOLF:
             return False
 
-        prompt = f"""你是狼人，现在可以考虑自爆（直接翻牌出局，跳过白天进入黑夜）。
+        alive_wolves = self.state.get_alive_werewolves()
+        # 硬止损：最后一匹狼绝不自爆——自爆=0狼=当场认输，永远没有收益。
+        if len(alive_wolves) <= 1:
+            return False
+
+        fellow = "、".join(str(w.player_id) for w in alive_wolves if w.player_id != self.player_id)
+        prompt = f"""你是狼人，现在可以考虑自爆（翻牌出局，跳过白天直接进入黑夜）。
 {_build_game_context(self.state, self.player)}
 {_build_role_context(self.state, self.player)}
 
-自爆的时机：
-- 悍跳预言家快被识破时
-- 队友即将被投票出局时
-- 在警上阶段自爆可以吞警徽
-- 单爆暂停竞选入夜，双爆本局无警徽
+当前场上存活的狼人共 {len(alive_wolves)} 匹：你和队友 {fellow} 号。
+
+⚠️ 自爆 = 你必定出局、离开本局，不能再发言/投票/夜里刀人。这是"用一条命换掉一个白天"的牺牲战术，不是免费操作，请慎重。
+
+只有同时满足以下两点，才应该自爆（YES）：
+1. 你判断【今天白天你或某位队友一定会被投票出局】，且已经没有别的办法挽救；
+2. 自爆能吞掉这个白天，把被查杀/被针对的队友救下来。
+典型场景：队友悍跳预言家快被识破、或队友吃查杀要被归票，自爆救他。
+
+下列情况【不要自爆】（选 NO）：
+- 你这轮大概率不会被票出（好人没聚焦你）——继续潜伏价值更大。
+- 仅仅想"跳过白天"——白天对你未必不利，别无谓送命。
+- 人数/局势对狼队有利——稳扎稳打，不需要送命。
+（你是最后一匹狼的情况，系统已自动禁止自爆。）
+
+默认倾向：不自爆（NO）。只有确信"不自爆今天必丢一匹关键狼、且自爆能挽回"时才 YES。
 
 现在是否自爆？
 
