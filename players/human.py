@@ -251,13 +251,14 @@ class HumanPlayer(BasePlayer):
 
     @staticmethod
     def _input_text(prompt: str) -> str:
+        # stdin 已在 main.py 用 errors='replace' 重配置，正常不会抛 UnicodeDecodeError。
+        # 这里只做兜底：万一仍抛错就返回空串——绝不再次提示输入。曾经的"发言要输入两次"
+        # 就是因为这里 except 又 write(prompt)+buffer.readline() 重新要了一次，
+        # 且混用 sys.stdin(文本层) 与 sys.stdin.buffer(字节层) 会让缓冲错位。
         try:
             return input(prompt).strip()
         except UnicodeDecodeError:
-            sys.stdout.write(prompt)
-            sys.stdout.flush()
-            raw = sys.stdin.buffer.readline()
-            return raw.decode('utf-8', errors='replace').strip()
+            return ""
 
     @staticmethod
     async def _input_choice(prompt: str, choices: list[tuple[str, str]]) -> str:

@@ -6,9 +6,11 @@
 import asyncio
 import sys
 
-# Fix encoding for Chinese input on macOS
-sys.stdin.reconfigure(encoding='utf-8')
-sys.stdout.reconfigure(encoding='utf-8')
+# Fix encoding for Chinese input on macOS.
+# errors='replace'：非法字节变成 � 而不是抛 UnicodeDecodeError。否则 input() 解码失败会
+# 触发 _input_text 的兜底分支重新提示一次，导致"发言要输入两次"。
+sys.stdin.reconfigure(encoding='utf-8', errors='replace')
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 from game.engine import GameEngine
 from ui import cli
