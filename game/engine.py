@@ -121,11 +121,11 @@ class GameEngine:
         self.state.phase = GamePhase.SHERIFF_ELECTION
         cli.print_sheriff_election_start()
 
-        # ① 选择上警/警下
+        # ① 选择上警/警下（只让存活玩家参与；夜里已死的玩家不能上警/投票/当选）
         on_stage: list[Player] = []   # 警上
         off_stage: list[Player] = []  # 警下
 
-        for p in self.state.players:
+        for p in self.state.get_alive_players():
             agent = self.player_agents[p.player_id]
             will_run = await agent.run_for_sheriff()
             if will_run:
