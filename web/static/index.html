@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🐺 AI 狼人杀</title>
+<style>
+  :root {
+    --bg: #14161c; --panel: #1d2028; --panel2: #242833; --border: #333846;
+    --text: #d8dbe2; --dim: #8a8f9c; --accent: #d4a017; --good: #4caf7d;
+    --evil: #e05656; --info: #4db6c9; --speech: #c9cdd6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  header h1 { font-size: 18px; }
+  #conn-badge { margin-left: auto; font-size: 12px; color: var(--dim); }
+  #conn-badge.on { color: var(--good); }
+  #conn-badge.off { color: var(--evil); }
+
+  #main { display: none; flex: 1; overflow: hidden; }
+  #main.on { display: flex; }
+
+  /* ---------- players sidebar ---------- */
+  #players {
+    width: 200px; flex-shrink: 0; overflow-y: auto; padding: 10px;
+    background: var(--panel); border-right: 1px solid var(--border);
+  }
+  .seat {
+    display: flex; align-items: center; gap: 8px; padding: 7px 8px; margin-bottom: 6px;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; font-size: 14px;
+  }
+  .seat .num {
+    width: 24px; height: 24px; border-radius: 50%; background: #3a3f4f;
+    display: flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;
+  }
+  .seat.me { border-color: var(--accent); }
+  .seat.sheriff .num { background: var(--accent); color: #222; font-weight: 700; }
+  .seat.dead { opacity: 0.42; filter: grayscale(0.8); }
+  .seat .who { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .seat .role { font-size: 11px; color: var(--dim); }
+  .seat .role.evil { color: var(--evil); }
+
+  /* ---------- timeline ---------- */
+  #center { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  #timeline { flex: 1; overflow-y: auto; padding: 16px 20px; }
+  .line { padding: 3px 0; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  .line.info { color: var(--info); }
+  .line.warn { color: #d9b23a; }
+  .line.death { color: var(--evil); font-weight: 700; }
+  .line.phase { color: #c17fd4; font-weight: 700; margin-top: 12px; }
+  .line.speech { color: var(--speech); }
+  .line.system { color: var(--dim); font-size: 13px; }
+  .line.dim { color: var(--dim); font-size: 13px; }
+  .line.red { color: var(--evil); }
+  .card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 12px; margin: 6px 0; font-size: 14px; white-space: pre-wrap; word-break: break-word;
+  }
+  .card.speech { border-left: 3px solid #5b6172; }
+  .card.speech .name { color: var(--accent); font-weight: 600; margin-right: 6px; }
+  .card.deaths { border-left: 3px solid var(--evil); }
+  .card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  .bubble {
+    background: #2a2f3d; border: 1px solid var(--accent); border-radius: 10px;
+    padding: 10px 14px; margin: 10px auto; max-width: 80%; text-align: center; font-size: 15px;
+  }
+  .bubble.good { border-color: var(--good); }
+  .bubble.evil { border-color: var(--evil); }
+
+  /* ---------- input panel ---------- */
+  #input-panel {
+    border-top: 1px solid var(--border); background: var(--panel); padding: 12px 16px;
+    display: none; flex-shrink: 0;
+  }
+  #input-panel.on { display: block; }
+  #input-context { font-size: 12px; color: var(--accent); margin-bottom: 2px; }
+  #input-prompt { font-size: 15px; margin-bottom: 8px; white-space: pre-wrap; }
+  #input-error { color: var(--evil); font-size: 13px; margin-top: 6px; display: none; }
+  .btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #1a1a1a; font-weight: 700; border: none; }
+  button.zero { color: var(--dim); }
+  #input-panel textarea {
+    width: 100%; height: 90px; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 14px;
+    font-family: inherit; resize: vertical;
+  }
+  #num-input {
+    width: 120px; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 14px;
+  }
+
+  /* ---------- start screen ---------- */
+  #start-screen {
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px;
+  }
+  #start-screen h1 { font-size: 34px; }
+  #start-screen p { color: var(--dim); }
+  #start-screen .row { display: flex; gap: 10px; }
+  #start-screen input {
+    width: 220px; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 15px;
+  }
+  #start-error { color: var(--evil); font-size: 13px; min-height: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🐺 AI 狼人杀 · 12人局</h1>
+  <span id="conn-badge">连接中…</span>
+</header>
+
+<div id="start-screen">
+  <h1>🐺 狼人杀</h1>
+  <p>1 名真人 + 11 名 AI · 4狼 4民 预女猎守 · 屠边制 + 上警</p>
+  <div class="row">
+    <input id="name-input" placeholder="输入你的名字" maxlength="12">
+    <button class="primary" id="start-btn">开始游戏</button>
+  </div>
+  <div id="start-error"></div>
+  <p id="restart-hint" style="display:none;color:var(--accent)">对局已结束，可以再开一局</p>
+</div>
+
+<div id="main">
+  <aside id="players"></aside>
+  <div id="center">
+    <div id="timeline"></div>
+    <div id="input-panel">
+      <div id="input-context"></div>
+      <div id="input-prompt"></div>
+      <div id="input-body"></div>
+      <div id="input-error"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+let ws = null;
+let connected = false;
+let pending = null;   // current input_request message
+
+// ---------------- websocket ----------------
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+  ws.onopen = () => { connected = true; $("conn-badge").textContent = "● 已连接"; $("conn-badge").className = "on"; };
+  ws.onclose = () => {
+    connected = false;
+    $("conn-badge").textContent = "○ 已断开，重连中…"; $("conn-badge").className = "off";
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    handle(msg);
+  };
+}
+
+function send(obj) {
+  if (connected) ws.send(JSON.stringify(obj));
+}
+
+// ---------------- message handling ----------------
+function handle(msg) {
+  switch (msg.type) {
+    case "snapshot":
+      rebuild(msg.events);
+      if (msg.pending) showInput(msg.pending);
+      break;
+    case "event":
+      renderEvent(msg.event, msg.data || {});
+      break;
+    case "text":
+      addLine(msg.text, msg.style);
+      break;
+    case "input_request":
+      showInput(msg);
+      break;
+    case "input_ack":
+      hideInput();
+      break;
+    case "input_error":
+      showInputError(msg.message);
+      break;
+    case "status":
+      if (msg.status === "game_started") enterGame();
+      if (msg.status === "game_ended") {
+        addLine("—— 对局已结束 ——", "dim");
+        $("restart-hint").style.display = "";
+      }
+      break;
+    case "error":
+      if (!document.querySelector("#main.on")) {
+        $("start-error").textContent = msg.message;
+      } else {
+        addLine(msg.message, "red");
+      }
+      break;
+  }
+}
+
+function enterGame() {
+  $("start-screen").style.display = "none";
+  $("main").classList.add("on");
+  $("restart-hint").style.display = "none";
+  $("start-error").textContent = "";
+}
+
+// Replay: wipe and redraw everything (first load, reconnect, refresh)
+function rebuild(events) {
+  $("timeline").innerHTML = "";
+  seats.clear();
+  renderPlayers();
+  for (const ev of events) {
+    if (ev.type === "event") renderEvent(ev.event, ev.data || {});
+    else if (ev.type === "text") addLine(ev.text, ev.style);
+    // skip historical input_request / ack / error
+  }
+  if (seats.size > 0) enterGame();
+}
+
+// ---------------- players sidebar ----------------
+const seats = new Map(); // id -> {name, is_human, alive, sheriff, role_display, team}
+
+function renderPlayers() {
+  const box = $("players");
+  box.innerHTML = "";
+  for (const [id, s] of [...seats.entries()].sort((a, b) => a[0] - b[0])) {
+    const div = document.createElement("div");
+    div.className = "seat" + (s.is_human ? " me" : "") + (s.alive ? "" : " dead") + (s.sheriff ? " sheriff" : "");
+    const roleHtml = s.role_display
+      ? `<span class="role ${s.team === "evil" ? "evil" : ""}">${s.alive ? "" : "💀 "}${s.role_display}</span>`
+      : (s.alive ? "" : "<span class='role'>💀 出局</span>");
+    div.innerHTML = `<span class="num">${id}</span><span class="who">${s.name}${s.is_human ? " 👤" : ""}</span>${roleHtml}`;
+    box.appendChild(div);
+  }
+}
+
+function updateSeat(id, patch) {
+  const s = seats.get(id);
+  if (!s) return;
+  Object.assign(s, patch);
+  renderPlayers();
+}
+
+// ---------------- timeline rendering ----------------
+function scrollBottom() { $("timeline").scrollTop = $("timeline").scrollHeight; }
+
+function addLine(text, style) {
+  const div = document.createElement("div");
+  div.className = "line " + (style || "");
+  div.textContent = text;
+  $("timeline").appendChild(div);
+  scrollBottom();
+}
+
+function addCard(html, cls) {
+  const div = document.createElement("div");
+  div.className = "card " + (cls || "");
+  div.innerHTML = html;
+  $("timeline").appendChild(div);
+  scrollBottom();
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function renderEvent(name, d) {
+  switch (name) {
+    case "welcome":
+      enterGame();
+      break;
+    case "roles":
+      for (const p of d.players) seats.set(p.id, { name: p.name, is_human: p.is_human, alive: true, sheriff: false, role_display: null, team: null });
+      renderPlayers();
+      break;
+    case "role_reveal":
+      updateSeat(d.player_id, { role_display: d.role_display, team: d.team });
+      addCard(`🎴 你的身份：<b style="color:var(--accent)">${esc(d.role_display)}</b> · 阵营：${esc(d.team_display)}`, "");
+      break;
+    case "werewolf_info":
+      addCard(`🐺 你的狼队友：${d.ids.map((i) => i + "号").join("、")}`, "deaths");
+      for (const i of d.ids) updateSeat(i, { role_display: "狼人", team: "evil" });
+      break;
+    case "night_start":
+      addLine(`🌙 第 ${d.night} 夜`, "phase");
+      break;
+    case "day_start":
+      addLine(`☀️ 第 ${d.day} 天`, "phase");
+      break;
+    case "night_result":
+      if (d.deaths.length) {
+        addCard(`💀 昨晚死亡：${d.deaths.map((i) => i + "号").join("、")}`, "deaths");
+        for (const i of d.deaths) updateSeat(i, { alive: false });
+      } else {
+        addLine("💤 昨晚是平安夜，没有人死亡。", "info");
+      }
+      break;
+    case "speech":
+      addCard(`<span class="name">${esc(d.player_name)} (${d.player_id}号)</span>${esc(d.content)}`, "speech");
+      break;
+    case "vote_result": {
+      const rows = Object.entries(d.counts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([pid, n]) => `${pid}号: ${Number.isInteger(n) ? n : n.toFixed(1)}票`)
+        .join(" · ");
+      addCard(`📊 投票结果 — ${rows}`, "");
+      if (d.eliminated != null) {
+        addCard(`🗳️ ${d.eliminated}号 被投票淘汰！`, "deaths");
+        updateSeat(d.eliminated, { alive: false });
+      } else {
+        addLine("🤝 平票或无人得票，没有人被淘汰。", "info");
+      }
+      break;
+    }
+    case "player_eliminated":
+      addCard(`🚫 ${d.player_id}号 被淘汰${esc(d.reason)}`, "deaths");
+      updateSeat(d.player_id, { alive: false });
+      break;
+    case "sheriff_election_start":
+      addLine("🏅 警长竞选", "phase");
+      addLine("候选人发表竞选宣言，警下玩家投票。警长最后发言，投票算 1.5 票。", "info");
+      break;
+    case "sheriff_candidates":
+      addLine(`参加竞选的玩家：${d.ids.map((i) => i + "号").join("、")}`, "warn");
+      break;
+    case "sheriff_result":
+      if (d.winner_id) {
+        addCard(`🏅 ${d.winner_id}号 ${esc(d.winner_name)} 当选警长！`, "");
+        for (const [id] of seats) updateSeat(id, { sheriff: id === d.winner_id });
+      } else {
+        addLine("无人当选警长。", "info");
+      }
+      break;
+    case "game_over": {
+      const good = d.winner === "good";
+      addCard(`<div class="bubble ${good ? "good" : "evil"}" style="font-size:18px">${good ? "🎉 游戏结束！好人阵营获胜！" : "🐺 游戏结束！狼人阵营获胜！"}</div>`, "");
+      break;
+    }
+    case "role_reveal_all": {
+      for (const p of d.players) updateSeat(p.id, { role_display: p.role_display, alive: p.alive, team: p.team });
+      const rows = d.players.map((p) => `${p.alive ? "✅" : "💀"} ${p.id}号 ${esc(p.name)}: ${esc(p.role_display)}`).join("<br>");
+      addCard(`<b>📋 身份揭晓</b><br>${rows}`, "");
+      break;
+    }
+  }
+}
+
+// ---------------- input panel ----------------
+function showInput(req) {
+  pending = req;
+  enterGame();
+  $("input-context").textContent = req.context || "";
+  $("input-prompt").textContent = req.prompt || "";
+  $("input-error").style.display = "none";
+  const body = $("input-body");
+  body.innerHTML = "";
+
+  if (req.kind === "int") {
+    const row = document.createElement("div");
+    row.className = "btnrow";
+    for (const id of req.valid || []) {
+      const b = document.createElement("button");
+      b.textContent = `${id} 号`;
+      b.onclick = () => submit(id);
+      row.appendChild(b);
+    }
+    if (req.allow_zero) {
+      const b = document.createElement("button");
+      b.className = "zero";
+      b.textContent = "0（跳过/弃权）";
+      b.onclick = () => submit(0);
+      row.appendChild(b);
+    }
+    body.appendChild(row);
+    // 手动输入兜底
+    const row2 = document.createElement("div");
+    row2.className = "btnrow";
+    row2.style.marginTop = "8px";
+    const inp = document.createElement("input");
+    inp.id = "num-input";
+    inp.placeholder = "或输入编号";
+    inp.type = "number";
+    const ok = document.createElement("button");
+    ok.textContent = "确认";
+    ok.onclick = () => { if (inp.value !== "") submit(parseInt(inp.value, 10)); };
+    row2.append(inp, ok);
+    body.appendChild(row2);
+    inp.focus();
+  } else if (req.kind === "choice") {
+    const row = document.createElement("div");
+    row.className = "btnrow";
+    for (const c of req.choices || []) {
+      const b = document.createElement("button");
+      b.textContent = c.label;
+      b.onclick = () => submit(c.value);
+      row.appendChild(b);
+    }
+    body.appendChild(row);
+  } else {
+    // text
+    const ta = document.createElement("textarea");
+    ta.id = "speech-input";
+    ta.placeholder = "输入内容，Ctrl/Cmd+Enter 发送";
+    ta.onkeydown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") doSubmitText();
+    };
+    const b = document.createElement("button");
+    b.className = "primary";
+    b.textContent = "发送";
+    b.style.marginTop = "8px";
+    b.onclick = doSubmitText;
+    body.append(ta, b);
+    ta.focus();
+  }
+  $("input-panel").classList.add("on");
+  scrollBottom();
+}
+
+function doSubmitText() {
+  const ta = $("speech-input");
+  if (!ta) return;
+  submit(ta.value);
+}
+
+function submit(value) {
+  if (!pending) return;
+  send({ type: "input", request_id: pending.request_id, value });
+}
+
+function hideInput() {
+  pending = null;
+  $("input-panel").classList.remove("on");
+  $("input-error").style.display = "none";
+}
+
+function showInputError(message) {
+  const el = $("input-error");
+  el.textContent = message;
+  el.style.display = "block";
+}
+
+// ---------------- start screen ----------------
+$("start-btn").onclick = () => {
+  const name = $("name-input").value.trim() || "玩家";
+  send({ type: "start", name });
+};
+$("name-input").onkeydown = (e) => { if (e.key === "Enter") $("start-btn").click(); };
+
+connect();
+</script>
+</body>
+</html>

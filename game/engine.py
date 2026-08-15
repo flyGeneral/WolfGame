@@ -14,7 +14,8 @@ from players.base import BasePlayer
 from utils.logger import GameLogger
 from utils.summary import generate_summary
 from utils.day_summary import summarize_day, summarize_sheriff_election
-from ui import cli
+from ui.base import UI
+from ui.cli import CliUI
 from config import ROLE_DISTRIBUTION, TOTAL_PLAYERS, LOG_DIR
 
 AI_NAMES = [
@@ -25,17 +26,18 @@ AI_NAMES = [
 
 
 class GameEngine:
-    def __init__(self, human_name: str = "玩家"):
+    def __init__(self, human_name: str = "玩家", ui: UI | None = None):
         self.state = GameState()
         self.judge = Judge(self.state)
         self.logger = GameLogger()
         self.human_name = human_name
+        self.ui = ui or CliUI()
         self.player_agents: dict[int, BasePlayer] = {}
 
     # ==================== Setup ====================
 
-    def setup(self):
-        cli.print_welcome()
+    async def setup(self):
+        self.ui.print_welcome()
 
         role_pool = []
         for role_name, count in ROLE_DISTRIBUTION.items():
@@ -63,18 +65,18 @@ class GameEngine:
 
         for p in players:
             if p.is_human:
-                self.player_agents[p.player_id] = HumanPlayer(p, self.state)
+                self.player_agents[p.player_id] = HumanPlayer(p, self.state, ui=self.ui)
             else:
                 self.player_agents[p.player_id] = AIPlayer(p, self.state)
 
         self.logger.log_setup(players)
-        cli.print_roles(players, human_id)
+        self.ui.print_roles(players, human_id)
 
         human_player = next(p for p in players if p.is_human)
-        cli.print_role_reveal(human_player)
+        self.ui.print_role_reveal(human_player)
 
         if human_player.role == RoleType.WEREWOLF:
-            cli.print_werewolf_info(self.state.get_werewolves())
+            self.ui.print_werewolf_info(self.state.get_werewolves())
 
         role_info = {
             RoleType.WITCH: "解药（救人）+ 毒药（杀人）每夜只用一瓶，12人局全程不可自救",
@@ -83,15 +85,14 @@ class GameEngine:
             RoleType.HUNTER: "被刀/被票出局时可开枪带走一人（被毒不能开枪）",
         }
         if human_player.role in role_info:
-            cli.console.print(f"[info]你的能力: {role_info[human_player.role]}[/info]")
+            self.ui.text(f"你的能力: {role_info[human_player.role]}", style="info")
 
-        cli.console.print("\n[dim]按 Enter 开始游戏...[/dim]")
-        input()
+        await self.ui.wait_start()
 
     # ==================== Main Loop ====================
 
     async def run(self):
-        self.setup()
+        await self.setup()
 
         while True:
             self.state.day_number += 1
@@ -119,7 +120,7 @@ class GameEngine:
     async def sheriff_election(self):
         """警长竞选: 上警→发言→退水→警下投票→PK→结果."""
         self.state.phase = GamePhase.SHERIFF_ELECTION
-        cli.print_sheriff_election_start()
+        self.ui.print_sheriff_election_start()
 
         # ① 选择上警/警下（只让存活玩家参与；夜里已死的玩家不能上警/投票/当选）
         on_stage: list[Player] = []   # 警上
@@ -149,7 +150,7 @@ class GameEngine:
         if len(on_stage) > 6:
             on_stage = random.sample(on_stage, 6)
 
-        cli.print_sheriff_candidates(on_stage)
+        self.ui.print_sheriff_candidates(on_stage)
 
         # ② 警上发言 (persisted on state.campaign_speeches for AI memory & 战报)
         campaign_speeches = self.state.campaign_speeches
@@ -162,7 +163,7 @@ class GameEngine:
             campaign_speeches.append(speech)
             self.logger.log(0, "sheriff", f"{candidate.name} 竞选发言: \"{speech_content}\"")
             if not candidate.is_human:
-                cli.print_speech(speech)
+                self.ui.print_speech(speech)
 
         # ③ 退水
         remaining_candidates: list[Player] = []
@@ -177,22 +178,22 @@ class GameEngine:
 
         # If <1 remaining, nobody wins
         if len(remaining_candidates) < 1:
-            cli.print_sheriff_result(None)
+            self.ui.print_sheriff_result(None)
             self.logger.log(0, "sheriff", "所有候选人退水，无人当选警长")
             return
 
         # ④ 警下投票（只有警下玩家投票）
-        cli.console.print(f"\n[yellow]警下玩家投票（{len(off_stage)} 人）...[/yellow]")
+        self.ui.text(f"警下玩家投票（{len(off_stage)} 人）...", style="warn")
         candidate_ids = [c.player_id for c in remaining_candidates]
 
         # Check werewolf self-detonation before voting
         if await self._check_werewolf_explode(is_sheriff_phase=True):
             if self.state.werewolf_exploded_count >= 2:
-                cli.console.print("[red]双爆吞警徽！本局无警长[/red]")
+                self.ui.text("双爆吞警徽！本局无警长", style="death")
                 self.state.sheriff_id = None
                 return
             else:
-                cli.console.print("[red]狼人自爆，竞选暂停进入黑夜[/red]")
+                self.ui.text("狼人自爆，竞选暂停进入黑夜", style="death")
                 return
 
         sheriff_votes: dict[int, int] = {}
@@ -214,11 +215,11 @@ class GameEngine:
             if len(top) == 1:
                 self.state.sheriff_id = top[0]
                 winner = self.state.get_player(top[0])
-                cli.print_sheriff_result(top[0], winner.name if winner else "")
+                self.ui.print_sheriff_result(top[0], winner.name if winner else "")
                 self.logger.log(0, "sheriff", f"{winner.name if winner else top[0]} 当选警长")
             else:
                 # ⑤ PK: tie → PK speeches → revote
-                cli.console.print("[yellow]平票！进入PK发言...[/yellow]")
+                self.ui.text("平票！进入PK发言...", style="warn")
                 pk_candidates = [c for c in remaining_candidates if c.player_id in top]
                 pk_speeches: list[Speech] = []
                 for c in pk_candidates:
@@ -228,7 +229,7 @@ class GameEngine:
                     pk_speeches.append(s)
                     campaign_speeches.append(s)  # also persist PK speeches for AI memory
                     if not c.is_human:
-                        cli.print_speech(s)
+                        self.ui.print_speech(s)
 
                 pk_votes: dict[int, int] = {}
                 for p in off_stage:
@@ -247,15 +248,15 @@ class GameEngine:
                     if len(pk_top) == 1:
                         self.state.sheriff_id = pk_top[0]
                         w = self.state.get_player(pk_top[0])
-                        cli.print_sheriff_result(pk_top[0], w.name if w else "")
+                        self.ui.print_sheriff_result(pk_top[0], w.name if w else "")
                         self.logger.log(0, "sheriff", f"{w.name if w else pk_top[0]} 当选警长（PK）")
                     else:
-                        cli.print_sheriff_result(None)
+                        self.ui.print_sheriff_result(None)
                         self.logger.log(0, "sheriff", "PK再次平票，警徽流失")
                 else:
-                    cli.print_sheriff_result(None)
+                    self.ui.print_sheriff_result(None)
         else:
-            cli.print_sheriff_result(None)
+            self.ui.print_sheriff_result(None)
 
         await asyncio.sleep(0.5)
 
@@ -263,7 +264,7 @@ class GameEngine:
 
     async def night_phase(self):
         night_num = self.state.day_number
-        cli.print_night_start(night_num)
+        self.ui.print_night_start(night_num)
 
         guard_target = None
         werewolf_target = None
@@ -274,7 +275,7 @@ class GameEngine:
         # ① Werewolves (狼人) — 京城大师赛顺序第一
         werewolves = self.state.get_alive_werewolves()
         if werewolves:
-            cli.print_system("狼人正在讨论击杀目标...")
+            self.ui.print_system("狼人正在讨论击杀目标...")
             suggestions = []
             werewolf_votes: dict[int, int] = {}
 
@@ -283,9 +284,9 @@ class GameEngine:
                 if isinstance(agent, AIPlayer):
                     agent._night_suggestions = suggestions
                 elif isinstance(agent, HumanPlayer):
-                    cli.console.print(f"\n[red]狼队友的建议:[/red]")
+                    self.ui.text("狼队友的建议:", style="red")
                     for s in suggestions:
-                        cli.console.print(f"  {s['player_id']} 号建议击杀 {s['target']} 号: {s['reason']}")
+                        self.ui.text(f"{s['player_id']} 号建议击杀 {s['target']} 号: {s['reason']}")
 
                 result = await agent.act_at_night()
                 target = result.get("target")
@@ -307,7 +308,7 @@ class GameEngine:
         witch_player = self._get_player_by_role(RoleType.WITCH)
         if witch_player and witch_player.alive:
             agent = self.player_agents[witch_player.player_id]
-            cli.print_system("女巫正在行动...")
+            self.ui.print_system("女巫正在行动...")
             result = await agent.act_at_night()
             witch_action = result.get("action", "none")
             witch_poison_target = result.get("poison_target")
@@ -321,7 +322,7 @@ class GameEngine:
         seer_player = self._get_player_by_role(RoleType.SEER)
         if seer_player and seer_player.alive:
             agent = self.player_agents[seer_player.player_id]
-            cli.print_system("预言家正在查验...")
+            self.ui.print_system("预言家正在查验...")
             result = await agent.act_at_night()
             seer_target = result.get("target")
             seer_reasoning = result.get("reasoning", "")
@@ -332,7 +333,7 @@ class GameEngine:
         guard_player = self._get_player_by_role(RoleType.GUARD)
         if guard_player and guard_player.alive:
             agent = self.player_agents[guard_player.player_id]
-            cli.print_system("守卫正在行动...")
+            self.ui.print_system("守卫正在行动...")
             result = await agent.act_at_night()
             guard_target = result.get("target")
             guard_reasoning = result.get("reasoning", "")
@@ -346,7 +347,7 @@ class GameEngine:
         self.logger.log_night_result(night_num, record.deaths)
         self.state.is_first_night = False
 
-        cli.print_night_result(record)
+        self.ui.print_night_result(record)
 
         # Show seer result to human
         human = self._get_human_player()
@@ -354,7 +355,7 @@ class GameEngine:
             target = self.state.get_player(seer_target)
             if target:
                 result_text = "狼人" if target.team == Team.EVIL else "好人"
-                cli.console.print(f"[info]🔍 查验结果: {seer_target} 号是【{result_text}】[/info]")
+                self.ui.text(f"🔍 查验结果: {seer_target} 号是【{result_text}】", style="info")
 
         await asyncio.sleep(0.5)
 
@@ -362,7 +363,7 @@ class GameEngine:
 
     async def day_phase(self):
         day_num = self.state.day_number
-        cli.print_day_start(day_num)
+        self.ui.print_day_start(day_num)
 
         # Day 1: 上警竞选（京城大师赛: 天亮先竞选警长，不直接宣布死讯）
         if day_num == 1:
@@ -376,14 +377,14 @@ class GameEngine:
         if self.state.sheriff_id:
             sheriff = self.state.get_player(self.state.sheriff_id)
             if sheriff and sheriff.alive:
-                cli.console.print(f"[info]🏅 警长: {sheriff.player_id} 号 {sheriff.name}（1.5票）[/info]")
+                self.ui.text(f"🏅 警长: {sheriff.player_id} 号 {sheriff.name}（1.5票）", style="info")
 
         # Announce night deaths
         night_deaths = self.state.night_record.deaths if self.state.night_record else []
         if night_deaths:
-            cli.console.print(f"\n[bold red]昨夜死亡: {night_deaths}[/bold red]")
+            self.ui.text(f"昨夜死亡: {night_deaths}", style="death")
         else:
-            cli.console.print("\n[info]💤 昨夜是平安夜[/info]")
+            self.ui.text("💤 昨夜是平安夜", style="info")
 
         # Process night deaths: last words, hunter, badge
         for death_id in night_deaths:
@@ -420,7 +421,7 @@ class GameEngine:
         direction = "right"
         if sheriff and sheriff.alive:
             direction = await self.player_agents[sheriff.player_id].choose_speak_direction(death_id_for_order)
-            cli.console.print(f"[info]警长选择发言方向: {'死左' if direction == 'left' else '死右'}[/info]")
+            self.ui.text(f"警长选择发言方向: {'死左' if direction == 'left' else '死右'}", style="info")
 
         speak_order = self._build_speak_order(alive_players, death_id_for_order, direction)
 
@@ -429,7 +430,7 @@ class GameEngine:
             speak_order.remove(sheriff)
             speak_order.append(sheriff)
 
-        cli.print_system(f"发言顺序: {[p.player_id for p in speak_order]}")
+        self.ui.print_system(f"发言顺序: {[p.player_id for p in speak_order]}")
 
         # Speeches
         for speaker in speak_order:
@@ -443,9 +444,7 @@ class GameEngine:
                 log_detail += f" [💭 {reasoning}]"
             self.logger.log(day_num, "day", log_detail)
             if not speaker.is_human:
-                cli.print_speech(speech)
-
-        cli.console.print()
+                self.ui.print_speech(speech)
 
         # Self-detonation before voting
         if await self._check_werewolf_explode(is_sheriff_phase=False):
@@ -454,9 +453,9 @@ class GameEngine:
             return
 
         # Voting
-        cli.console.print("[phase]🗳️  开始投票[/phase]")
+        self.ui.text("🗳️  开始投票", style="phase")
         if sheriff and sheriff.alive:
-            cli.console.print(f"[info]（警长 {sheriff.player_id} 号投票算 1.5 票）[/info]")
+            self.ui.text(f"（警长 {sheriff.player_id} 号投票算 1.5 票）", style="info")
 
         votes: dict[int, int] = {}
         for voter in alive_players:
@@ -488,7 +487,7 @@ class GameEngine:
                 day_record.eliminated = eliminated_id
                 self.logger.log_day_elimination(day_num, eliminated_id)
 
-        cli.print_vote_result(vote_counts, eliminated_id)
+        self.ui.print_vote_result(vote_counts, eliminated_id)
 
         # Eliminated player: last words + hunter shoot + badge pass
         if eliminated_id is not None:
@@ -542,7 +541,7 @@ class GameEngine:
             if will_explode:
                 self.state.kill_player(p.player_id)
                 self.state.werewolf_exploded_count += 1
-                cli.console.print(f"[red bold]💥 {p.player_id} 号狼人自爆！[/red bold]")
+                self.ui.text(f"💥 {p.player_id} 号狼人自爆！", style="death")
                 self.logger.log(self.state.day_number, "night", f"狼人 {p.player_id} 号自爆出局")
 
                 if is_sheriff_phase:
@@ -556,27 +555,27 @@ class GameEngine:
     async def _give_last_words(self, player_id: int):
         """Give last words for a dying player."""
         agent = self.player_agents[player_id]
-        cli.console.print(f"\n[bold yellow]💬 {player_id} 号玩家留遗言:[/bold yellow]")
+        self.ui.text(f"💬 {player_id} 号玩家留遗言:", style="warn")
         words = await agent.give_last_words()
         self.logger.log(self.state.day_number, "day", f"{player_id} 号遗言: \"{words}\"")
-        cli.console.print(f"[speech]  \"{words}\"[/speech]")
+        self.ui.text(f"\"{words}\"", style="speech")
 
     async def _pass_sheriff_badge(self, sheriff_id: int):
         """Sheriff passes badge when dying."""
         agent = self.player_agents[sheriff_id]
-        cli.console.print(f"\n[yellow]🏅 警长 {sheriff_id} 号即将出局，移交警徽...[/yellow]")
+        self.ui.text(f"🏅 警长 {sheriff_id} 号即将出局，移交警徽...", style="warn")
         target = await agent.pass_sheriff_badge()
         if target > 0 and self.state.is_alive(target):
             self.state.sheriff_id = target
-            cli.console.print(f"[info]警徽移交给 {target} 号[/info]")
+            self.ui.text(f"警徽移交给 {target} 号", style="info")
             self.logger.log(self.state.day_number, "day", f"警徽从 {sheriff_id} 号移交给 {target} 号")
         else:
             self.state.sheriff_id = None
-            cli.console.print("[info]警徽被撕毁，本局不再有警长[/info]")
+            self.ui.text("警徽被撕毁，本局不再有警长", style="info")
             self.logger.log(self.state.day_number, "day", "警徽被撕毁")
 
     async def _hunter_shoot(self, hunter_id: int):
-        cli.console.print(f"\n[red bold]🔫 {hunter_id} 号猎人可以开枪！[/red bold]")
+        self.ui.text(f"🔫 {hunter_id} 号猎人可以开枪！", style="death")
         agent = self.player_agents[hunter_id]
         target = await agent.hunter_shoot()
         if target is not None and target > 0 and self.state.is_alive(target):
@@ -584,7 +583,7 @@ class GameEngine:
             if self.state.day_record:
                 self.state.day_record.hunter_shot = target
             self.logger.log_hunter_shoot(self.state.day_number, hunter_id, target)
-            cli.print_player_eliminated(target, "（被猎人带走）")
+            self.ui.print_player_eliminated(target, "（被猎人带走）")
 
             # Hunter's target gives last words
             if target not in self.state.last_words_given:
@@ -595,7 +594,7 @@ class GameEngine:
             if self.state.sheriff_id == target:
                 await self._pass_sheriff_badge(target)
         else:
-            cli.console.print("[dim]猎人选择了不开枪[/dim]")
+            self.ui.text("猎人选择了不开枪", style="dim")
 
     async def _finalize_day_record(self, day_record: DayRecord):
         """Generate the AI cross-day memory summary for this day's discussion, then persist the record.
@@ -633,10 +632,10 @@ class GameEngine:
         self.state.phase = GamePhase.GAME_OVER
         winner_name = "好人阵营" if self.state.winner == Team.GOOD else "狼人阵营"
         self.logger.log_game_end(winner_name, self.state.players)
-        cli.print_game_over(self.state.winner)
-        cli.print_role_reveal_all(self.state.players)
+        self.ui.print_game_over(self.state.winner)
+        self.ui.print_role_reveal_all(self.state.players)
         filepath = generate_summary(self.state, self.logger, LOG_DIR)
-        cli.console.print(f"\n[info]📄 对局总结已生成: {filepath}[/info]")
+        self.ui.text(f"📄 对局总结已生成: {filepath}", style="info")
 
     @staticmethod
     def _witch_detail(action: str, poison_target: int | None) -> str:
