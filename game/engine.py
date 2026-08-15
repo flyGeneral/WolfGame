@@ -203,6 +203,8 @@ class GameEngine:
             sheriff_votes[p.player_id] = vote_target
             self.logger.log(0, "sheriff", f"{p.name} 投票给 {vote_target} 号")
 
+        self.ui.print_vote_detail(sheriff_votes)
+
         vote_counts: dict[int, int] = {}
         for tid in sheriff_votes.values():
             if tid > 0:
@@ -236,6 +238,7 @@ class GameEngine:
                     agent = self.player_agents[p.player_id]
                     vt = await agent.vote_for_sheriff(pk_speeches, top)
                     pk_votes[p.player_id] = vt
+                self.ui.print_vote_detail(pk_votes)
 
                 pk_counts: dict[int, int] = {}
                 for tid in pk_votes.values():
@@ -487,7 +490,7 @@ class GameEngine:
                 day_record.eliminated = eliminated_id
                 self.logger.log_day_elimination(day_num, eliminated_id)
 
-        self.ui.print_vote_result(vote_counts, eliminated_id)
+        self.ui.print_vote_result(vote_counts, eliminated_id, votes=votes, sheriff_id=self.state.sheriff_id)
 
         # Eliminated player: last words + hunter shoot + badge pass
         if eliminated_id is not None:

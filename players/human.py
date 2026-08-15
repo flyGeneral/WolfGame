@@ -123,7 +123,7 @@ class HumanPlayer(BasePlayer):
         if previous_speeches:
             self._ui.text("之前的发言:", style="system")
             for s in previous_speeches:
-                self._ui.text(f"  {s.player_name}: \"{s.content}\"", style="system")
+                self._ui.text(f"  {s.player_id} 号 {s.player_name}: \"{s.content}\"", style="system")
 
         self._ui.text("现在轮到你发言了！", style="info")
         speech = await self._ui.input_text("你的发言: ", context=f"第 {self.state.day_number} 天 · 发言")
@@ -167,7 +167,7 @@ class HumanPlayer(BasePlayer):
         if previous_speeches:
             self._ui.text("之前候选人的发言:", style="system")
             for s in previous_speeches:
-                self._ui.text(f"  {s.player_name}: \"{s.content}\"", style="system")
+                self._ui.text(f"  {s.player_id} 号 {s.player_name}: \"{s.content}\"", style="system")
 
         if self.role == RoleType.SEER:
             self._ui.text("作为预言家，建议在发言中报查验结果和警徽流", style="info")

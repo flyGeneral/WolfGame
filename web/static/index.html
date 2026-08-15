@@ -280,6 +280,25 @@ function addCard(html, cls) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+function voteDetailHtml(votes, sheriffId) {
+  // votes: [{voter, target}] target=0 是弃票
+  const byTarget = new Map();
+  const abstained = [];
+  for (const v of votes) {
+    if (v.target > 0) {
+      if (!byTarget.has(v.target)) byTarget.set(v.target, []);
+      byTarget.get(v.target).push(v.voter);
+    } else {
+      abstained.push(v.voter);
+    }
+  }
+  const parts = [...byTarget.entries()]
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([t, vs]) => `${t}号 ← ${vs.slice().sort((a, b) => a - b).map((v) => v + "号" + (v === sheriffId ? "（1.5票）" : "")).join("、")}`);
+  if (abstained.length) parts.push(`弃票: ${abstained.sort((a, b) => a - b).map((v) => v + "号").join("、")}`);
+  return parts.join("<br>");
+}
+
 function renderEvent(name, d) {
   switch (name) {
     case "welcome":
@@ -319,7 +338,9 @@ function renderEvent(name, d) {
         .sort((a, b) => b[1] - a[1])
         .map(([pid, n]) => `${pid}号: ${Number.isInteger(n) ? n : n.toFixed(1)}票`)
         .join(" · ");
-      addCard(`📊 投票结果 — ${rows}`, "");
+      let detail = "";
+      if (d.votes) detail = `<div class="sub">${voteDetailHtml(d.votes, d.sheriff_id)}</div>`;
+      addCard(`📊 投票结果 — ${rows}${detail}`, "");
       if (d.eliminated != null) {
         addCard(`🗳️ ${d.eliminated}号 被投票淘汰！`, "deaths");
         updateSeat(d.eliminated, { alive: false });
@@ -328,6 +349,9 @@ function renderEvent(name, d) {
       }
       break;
     }
+    case "vote_detail":
+      addCard(`🗳️ 投票明细<div class="sub">${voteDetailHtml(d.votes, d.sheriff_id)}</div>`, "");
+      break;
     case "player_eliminated":
       addCard(`🚫 ${d.player_id}号 被淘汰${esc(d.reason)}`, "deaths");
       updateSeat(d.player_id, { alive: false });

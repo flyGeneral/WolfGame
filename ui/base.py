@@ -56,7 +56,15 @@ class UI:
     def print_speech(self, speech):
         raise NotImplementedError
 
-    def print_vote_result(self, vote_counts: dict, eliminated: int | None):
+    def print_vote_result(self, vote_counts: dict, eliminated: int | None,
+                          votes: dict[int, int] | None = None, sheriff_id: int | None = None):
+        """vote_counts: {target: tally}; votes: {voter_id: target_id} (0 = abstain);
+        sheriff_id marks the vote worth 1.5."""
+        raise NotImplementedError
+
+    def print_vote_detail(self, votes: dict[int, int], sheriff_id: int | None = None):
+        """Show the full ballot (who voted whom, including abstentions).
+        Used for sheriff election votes, where there is no elimination."""
         raise NotImplementedError
 
     def print_player_eliminated(self, player_id: int, reason: str = ""):

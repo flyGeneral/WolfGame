@@ -79,26 +79,29 @@ def _build_role_context(state: GameState, player: Player) -> str:
 
 
 def _build_speech_context(speeches: list[Speech]) -> str:
-    """Build context from previous speeches."""
+    """Build context from previous speeches (seat numbers only, never names)."""
     if not speeches:
         return "（还没有人发言）"
     lines = []
     for s in speeches:
-        lines.append(f"{s.player_name}: \"{s.content}\"")
+        lines.append(f"{s.player_id} 号: \"{s.content}\"")
     return "\n".join(lines)
 
 
 def _parse_response(text: str, key: str) -> str | None:
-    """Parse a KEY: value line from AI response."""
+    """Parse a KEY: value line from AI response (tolerates full-width colons)."""
     # Try multiline value
-    pattern = rf'{key}:\s*(.+?)(?:\n\w+:|$)'
+    pattern = rf'{key}\s*[：:]\s*(.+?)(?:\n\w+\s*[：:]|$)'
     match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
     if match:
         return match.group(1).strip()
-    # Try single line
+    # Try single line (half- or full-width colon)
     for line in text.split("\n"):
-        if line.strip().lower().startswith(f"{key.lower()}:"):
+        stripped = line.strip().lower()
+        if stripped.startswith(f"{key.lower()}:"):
             return line.split(":", 1)[1].strip()
+        if stripped.startswith(f"{key.lower()}："):
+            return line.split("：", 1)[1].strip()
     return None
 
 
@@ -114,10 +117,11 @@ class AIPlayer(BasePlayer):
         team_name = TEAM_DISPLAY.get(self.player.team, "")
         return (
             f"你是狼人杀游戏中的 {self.player.player_id} 号玩家，你的身份是【{role_name}】，属于{team_name}。\n"
-            f"你的名字是 {self.player.name}。\n"
             f"你需要根据自己的身份和已知信息做出决策。\n"
             f"请像一个真实的狼人杀玩家一样思考和发言，不要说自己是AI。\n"
             f"发言要简短（2-5句话），用中文。\n"
+            f"【重要】发言和推理中提到任何玩家，一律用座位编号称呼（如「3号」「7号」），"
+            f"绝对不要使用玩家的中文姓名——大家只记编号，用名字听众无法对应。\n"
             f"严格按照要求的格式输出回复。"
         )
 
@@ -325,7 +329,7 @@ SPEECH: <你的发言内容>
             speech = response.strip()
         # Store reasoning for logging
         self._last_reasoning = _parse_response(response, "REASONING") or ""
-        return speech
+        return speech or "（我没有特别想说的，先听大家的发言。）"
 
     def _get_speak_role_hint(self) -> str:
         """Get role-specific speaking instructions."""
@@ -463,7 +467,7 @@ SPEECH: <你的发言内容>
         speech = _parse_response(response, "SPEECH")
         if not speech:
             speech = response.strip()
-        return speech
+        return speech or "（请大家多发言，我会认真听。）"
 
     async def withdraw_from_sheriff(self, speeches: list[Speech]) -> bool:
         """Decide whether to 退水 (withdraw from sheriff election)."""
@@ -574,7 +578,7 @@ LAST_WORDS: <你的遗言>
         words = _parse_response(response, "LAST_WORDS")
         if not words:
             words = response.strip()
-        return words
+        return words or "（……）"
 
     # ==================== Sheriff Badge Passing ====================
 

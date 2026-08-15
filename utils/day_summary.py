@@ -54,7 +54,7 @@ async def summarize_day(state: GameState, day_record: DayRecord) -> str | None:
         return None
 
     speech_text = "\n".join(
-        f"{s.player_id}号 {s.player_name}: \"{s.content}\""
+        f"{s.player_id}号: \"{s.content}\""
         for s in day_record.speeches
     )
 
@@ -97,13 +97,12 @@ async def summarize_sheriff_election(state: GameState) -> str | None:
         return None
 
     speech_text = "\n".join(
-        f"{s.player_id}号 {s.player_name}: \"{s.content}\""
+        f"{s.player_id}号: \"{s.content}\""
         for s in state.campaign_speeches
     )
 
     if state.sheriff_id:
-        sheriff = state.get_player(state.sheriff_id)
-        result_text = f"{state.sheriff_id}号{sheriff.name if sheriff else ''} 当选警长"
+        result_text = f"{state.sheriff_id}号当选警长"
     else:
         result_text = "无人当选警长（全员退水 / 双爆吞警徽 / 平票流失）"
 

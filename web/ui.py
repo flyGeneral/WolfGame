@@ -135,10 +135,20 @@ class WebUI(UI):
             "content": speech.content,
         }})
 
-    def print_vote_result(self, vote_counts, eliminated):
-        self.emit({"type": "event", "event": "vote_result", "data": {
+    def print_vote_result(self, vote_counts, eliminated, votes=None, sheriff_id=None):
+        data = {
             "counts": {str(pid): count for pid, count in vote_counts.items()},
             "eliminated": eliminated,
+        }
+        if votes is not None:
+            data["votes"] = [{"voter": v, "target": t} for v, t in sorted(votes.items())]
+            data["sheriff_id"] = sheriff_id
+        self.emit({"type": "event", "event": "vote_result", "data": data})
+
+    def print_vote_detail(self, votes, sheriff_id=None):
+        self.emit({"type": "event", "event": "vote_detail", "data": {
+            "votes": [{"voter": v, "target": t} for v, t in sorted(votes.items())],
+            "sheriff_id": sheriff_id,
         }})
 
     def print_player_eliminated(self, player_id, reason=""):

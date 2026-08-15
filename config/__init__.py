@@ -61,4 +61,7 @@ LOG_DIR = "data/game_logs"
 
 # ===== AI generation settings =====
 AI_TEMPERATURE = 0.8
-AI_MAX_TOKENS = 512
+# 注意：glm-5.x 走 Anthropic 通道时会先输出 thinking 块（思维链），thinking 也占
+# max_tokens 预算。预算太小（如 512）会导致正文为空 → 玩家"没发言"。2048 足够
+# thinking + 正文（实测一回合约 300-600 tokens）。
+AI_MAX_TOKENS = 2048

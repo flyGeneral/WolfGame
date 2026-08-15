@@ -27,6 +27,25 @@ theme = Theme({
 console = Console(theme=theme)
 
 
+def _vote_detail_lines(votes: dict[int, int], sheriff_id: int | None = None) -> list[str]:
+    """Group ballots by target: "5 号 ← 2 号, 7 号（1.5票）"; abstentions on their own line."""
+    by_target: dict[int, list[int]] = {}
+    abstained: list[int] = []
+    for voter, target in votes.items():
+        if target and target > 0:
+            by_target.setdefault(target, []).append(voter)
+        else:
+            abstained.append(voter)
+
+    lines = []
+    for target, voters_ in sorted(by_target.items(), key=lambda x: -len(x[1])):
+        names = ", ".join(f"{v} 号" + ("（1.5票）" if v == sheriff_id else "") for v in sorted(voters_))
+        lines.append(f"{target} 号 ← {names}")
+    if abstained:
+        lines.append("弃票: " + ", ".join(f"{v} 号" for v in sorted(abstained)))
+    return lines
+
+
 def _readline(prompt: str) -> str:
     """Blocking line read; EOF (Ctrl+D) or decode errors degrade to ''. """
     try:
@@ -114,9 +133,10 @@ class CliUI(UI):
 
     def print_speech(self, speech):
         """Print a player's speech."""
-        self.console.print(f"[speech]  {speech.player_name}: \"{speech.content}\"[/speech]")
+        self.console.print(f"[speech]  {speech.player_id} 号 {speech.player_name}: \"{speech.content}\"[/speech]")
 
-    def print_vote_result(self, vote_counts: dict, eliminated: int | None):
+    def print_vote_result(self, vote_counts: dict, eliminated: int | None,
+                          votes: dict[int, int] | None = None, sheriff_id: int | None = None):
         """Print voting results."""
         self.console.print()
         self.console.print("[phase]📊 投票结果:[/phase]")
@@ -124,10 +144,20 @@ class CliUI(UI):
             count_str = f"{int(count)} 票" if count == int(count) else f"{count} 票"
             self.console.print(f"  {pid} 号: {count_str}")
 
+        if votes:
+            for line in _vote_detail_lines(votes, sheriff_id):
+                self.console.print(f"[dim]{line}[/dim]")
+
         if eliminated is not None:
             self.console.print(f"\n[death]🗳️  {eliminated} 号玩家被投票淘汰！[/death]")
         else:
             self.console.print("\n[info]🤝 平票或无人得票，没有人被淘汰。[/info]")
+
+    def print_vote_detail(self, votes: dict[int, int], sheriff_id: int | None = None):
+        """Print the full ballot (who voted whom, including abstentions)."""
+        self.console.print("\n[phase]🗳️  投票明细:[/phase]")
+        for line in _vote_detail_lines(votes, sheriff_id):
+            self.console.print(f"[dim]{line}[/dim]")
 
     def print_player_eliminated(self, player_id: int, reason: str = ""):
         self.console.print(f"[death]🚫 {player_id} 号玩家被淘汰{reason}[/death]")
