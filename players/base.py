@@ -27,6 +27,18 @@ class BasePlayer:
     async def act_at_night(self) -> dict:
         raise NotImplementedError
 
+    # ——— Werewolf night discussion (狼队讨论/定刀，两阶段) ———
+    async def wolf_suggest(self, suggestions: list[dict]) -> dict:
+        """Discussion round: propose a kill target + reasoning.
+        suggestions = teammates' takes so far: [{"player_id", "target", "reasoning"}].
+        Return {"target": int | None, "reasoning": str}."""
+        raise NotImplementedError
+
+    async def wolf_vote_kill(self, suggestions: list[dict]) -> int:
+        """Final knife vote AFTER the discussion round (all suggestions visible).
+        Return target player_id, or 0 for no strong opinion."""
+        raise NotImplementedError
+
     # ——— Day ———
     async def speak_at_day(self, previous_speeches: list) -> str:
         raise NotImplementedError

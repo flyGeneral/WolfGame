@@ -110,6 +110,62 @@ class HumanPlayer(BasePlayer):
             self._ui.text("你是村民，夜晚不需要行动。")
             return {"action": "none"}
 
+    # ==================== Werewolf Night Discussion ====================
+
+    async def wolf_suggest(self, suggestions: list[dict]) -> dict:
+        self._separator()
+        self._ui.text(f"🌙 第 {self.state.day_number} 夜 · 狼队讨论轮", style="phase")
+        self._ui.text(f"你的身份: {ROLE_DISPLAY.get(self.role)}", style="warn")
+
+        teammates = [p.player_id for p in self.state.get_alive_werewolves() if p.player_id != self.player_id]
+        self._ui.text(f"你的狼队友: {teammates}", style="red")
+
+        if suggestions:
+            self._ui.text("队友的意见:", style="red")
+            for s in suggestions:
+                if s.get("target"):
+                    self._ui.text(f"  {s['player_id']} 号建议刀 {s['target']} 号: {s['reasoning'] or '（未给理由）'}", style="red")
+                else:
+                    self._ui.text(f"  {s['player_id']} 号暂无倾向: {s['reasoning'] or ''}", style="red")
+        else:
+            self._ui.text("你是第一个表态的，还没有队友意见。", style="red")
+
+        alive_ids = self.state.get_alive_ids()
+        valid_targets = [i for i in alive_ids if i not in [p.player_id for p in self.state.get_alive_werewolves()]]
+        self._ui.text(f"可击杀目标: {valid_targets}")
+
+        target = await self._ui.input_int(
+            "你建议刀几号 (输入 0 表示暂无倾向): ",
+            valid=valid_targets, allow_zero=True,
+            context="夜晚 · 狼队讨论（建议）",
+        )
+        reasoning = await self._ui.input_text(
+            "一句话说明理由 (直接回车跳过): ",
+            context="夜晚 · 狼队讨论（理由）",
+        )
+        return {"target": target if target > 0 else None, "reasoning": reasoning}
+
+    async def wolf_vote_kill(self, suggestions: list[int]) -> int:
+        self._separator()
+        self._ui.text(f"🌙 第 {self.state.day_number} 夜 · 狼队定刀轮", style="phase")
+        self._ui.text("讨论结束，全部意见如下:", style="red")
+        for s in suggestions:
+            if s.get("target"):
+                self._ui.text(f"  {s['player_id']} 号建议刀 {s['target']} 号: {s['reasoning'] or '（未给理由）'}", style="red")
+            else:
+                self._ui.text(f"  {s['player_id']} 号暂无倾向", style="red")
+
+        alive_ids = self.state.get_alive_ids()
+        valid_targets = [i for i in alive_ids if i not in [p.player_id for p in self.state.get_alive_werewolves()]]
+        self._ui.text(f"可击杀目标: {valid_targets}")
+
+        target = await self._ui.input_int(
+            "请投出你最终想刀的目标 (输入 0 表示跟随多数): ",
+            valid=valid_targets, allow_zero=True,
+            context="夜晚 · 狼队定刀",
+        )
+        return target
+
     # ==================== Day ====================
 
     async def speak_at_day(self, previous_speeches: list[Speech]) -> str:
@@ -205,13 +261,16 @@ class HumanPlayer(BasePlayer):
         self._ui.text("🏅 选择发言方向", style="warn")
         if death_player_id:
             self._ui.text(f"昨夜死亡: {death_player_id} 号", style="death")
+            self._ui.text("死左: 从死者左边开始发言 | 死右: 从死者右边开始发言")
+            choices = [("left", "死左"), ("right", "死右")]
         else:
-            self._ui.text("昨晚是平安夜")
-        self._ui.text("死左: 从死者左边开始发言 | 死右: 从死者右边开始发言")
+            self._ui.text("昨晚是平安夜，发言顺序以你（警长）为锚")
+            self._ui.text("警左: 从你左边开始发言 | 警右: 从你右边开始发言")
+            choices = [("left", "警左"), ("right", "警右")]
 
         choice = await self._ui.input_choice(
             "选择发言方向:",
-            [("left", "死左"), ("right", "死右")],
+            choices,
             context="警长 · 发言方向",
         )
         return choice

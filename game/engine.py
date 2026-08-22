@@ -117,8 +117,12 @@ class GameEngine:
 
     # ==================== Sheriff Election (上警) ====================
 
-    async def sheriff_election(self):
-        """警长竞选: 上警→发言→退水→警下投票→PK→结果."""
+    async def sheriff_election(self) -> bool:
+        """警长竞选: 上警→发言→退水→警下投票→PK→结果.
+
+        Returns True if a werewolf self-detonated during the election
+        (the day must be swallowed → go straight to night).
+        """
         self.state.phase = GamePhase.SHERIFF_ELECTION
         self.ui.print_sheriff_election_start()
 
@@ -180,7 +184,7 @@ class GameEngine:
         if len(remaining_candidates) < 1:
             self.ui.print_sheriff_result(None)
             self.logger.log(0, "sheriff", "所有候选人退水，无人当选警长")
-            return
+            return False
 
         # ④ 警下投票（只有警下玩家投票）
         self.ui.text(f"警下玩家投票（{len(off_stage)} 人）...", style="warn")
@@ -191,10 +195,9 @@ class GameEngine:
             if self.state.werewolf_exploded_count >= 2:
                 self.ui.text("双爆吞警徽！本局无警长", style="death")
                 self.state.sheriff_id = None
-                return
             else:
-                self.ui.text("狼人自爆，竞选暂停进入黑夜", style="death")
-                return
+                self.ui.text("狼人自爆，竞选终止", style="death")
+            return True  # 自爆吞白天：竞选作废，死讯公布后直接进黑夜
 
         sheriff_votes: dict[int, int] = {}
         for p in off_stage:
@@ -262,6 +265,7 @@ class GameEngine:
             self.ui.print_sheriff_result(None)
 
         await asyncio.sleep(0.5)
+        return False
 
     # ==================== Night Phase ====================
 
@@ -275,31 +279,31 @@ class GameEngine:
         witch_action = None
         witch_poison_target = None
 
-        # ① Werewolves (狼人) — 京城大师赛顺序第一
+        # ① Werewolves (狼人) — 京城大师赛顺序第一，两阶段：讨论轮 → 定刀轮
         werewolves = self.state.get_alive_werewolves()
         if werewolves:
             self.ui.print_system("狼人正在讨论击杀目标...")
-            suggestions = []
-            werewolf_votes: dict[int, int] = {}
 
+            # 讨论轮：按座次逐个表态（建议+理由），互相可见
+            suggestions: list[dict] = []
             for wolf in werewolves:
                 agent = self.player_agents[wolf.player_id]
-                if isinstance(agent, AIPlayer):
-                    agent._night_suggestions = suggestions
-                elif isinstance(agent, HumanPlayer):
-                    self.ui.text("狼队友的建议:", style="red")
-                    for s in suggestions:
-                        self.ui.text(f"{s['player_id']} 号建议击杀 {s['target']} 号: {s['reason']}")
-
-                result = await agent.act_at_night()
+                result = await agent.wolf_suggest(suggestions)
                 target = result.get("target")
                 reasoning = result.get("reasoning", "")
-                if target is not None:
-                    suggestions.append({"player_id": wolf.player_id, "target": target, "reason": reasoning})
-                    werewolf_votes[target] = werewolf_votes.get(target, 0) + 1
+                suggestions.append({"player_id": wolf.player_id, "target": target, "reasoning": reasoning})
                 reason_text = f" — 理由: {reasoning}" if reasoning else ""
-                self.logger.log_night_action(night_num, wolf.player_id, "狼人行动",
-                                              f"建议击杀 {target} 号{reason_text}" if target else f"未建议{reason_text}")
+                self.logger.log_night_action(night_num, wolf.player_id, "狼人讨论",
+                                              f"建议刀 {target} 号{reason_text}" if target else f"暂无倾向{reason_text}")
+
+            # 定刀轮：看完所有意见后各自投票，多数决（平票随机）
+            werewolf_votes: dict[int, int] = {}
+            for wolf in werewolves:
+                agent = self.player_agents[wolf.player_id]
+                t = await agent.wolf_vote_kill(suggestions)
+                if t and t > 0:
+                    werewolf_votes[t] = werewolf_votes.get(t, 0) + 1
+                    self.logger.log_night_action(night_num, wolf.player_id, "狼人定刀", f"投刀 {t} 号")
 
             if werewolf_votes:
                 max_votes = max(werewolf_votes.values())
@@ -350,7 +354,8 @@ class GameEngine:
         self.logger.log_night_result(night_num, record.deaths)
         self.state.is_first_night = False
 
-        self.ui.print_night_result(record)
+        # 死讯不在天亮立即公布：第 1 天先进行警长竞选，之后再公布（京城大师赛规则）。
+        # 公布统一放在 day_phase 里。
 
         # Show seer result to human
         human = self._get_human_player()
@@ -369,8 +374,9 @@ class GameEngine:
         self.ui.print_day_start(day_num)
 
         # Day 1: 上警竞选（京城大师赛: 天亮先竞选警长，不直接宣布死讯）
+        exploded_in_election = False
         if day_num == 1:
-            await self.sheriff_election()
+            exploded_in_election = await self.sheriff_election()
             await self._finalize_election()  # summarize election speeches for AI memory
             if self.state.check_win():
                 return
@@ -382,18 +388,15 @@ class GameEngine:
             if sheriff and sheriff.alive:
                 self.ui.text(f"🏅 警长: {sheriff.player_id} 号 {sheriff.name}（1.5票）", style="info")
 
-        # Announce night deaths
+        # Announce night deaths（第 1 天在警长竞选之后才公布）
         night_deaths = self.state.night_record.deaths if self.state.night_record else []
-        if night_deaths:
-            self.ui.text(f"昨夜死亡: {night_deaths}", style="death")
-        else:
-            self.ui.text("💤 昨夜是平安夜", style="info")
+        self.ui.print_night_result(self.state.night_record)
 
         # Process night deaths: last words, hunter, badge
         for death_id in night_deaths:
             dead_player = self.state.get_player(death_id)
 
-            # 首夜死者有遗言（京城大师赛规则）
+            # 首夜死者有遗言（京城大师赛规则；第 2 夜起夜间死亡无遗言）
             if day_num == 1 or self.state.is_first_night:
                 if dead_player and death_id not in self.state.last_words_given:
                     await self._give_last_words(death_id)
@@ -410,6 +413,12 @@ class GameEngine:
         if self.state.check_win():
             return
 
+        # 竞选阶段自爆：死讯与遗言处理完毕后，吞掉白天直接进黑夜
+        if exploded_in_election:
+            self.ui.text("💥 白天被自爆吞掉，跳过发言与投票，直接进入黑夜", style="warn")
+            self.logger.log(day_num, "day", "竞选阶段狼人自爆，白天被吞掉，直接进入黑夜")
+            return
+
         # Self-detonation check before discussion
         if await self._check_werewolf_explode(is_sheriff_phase=False):
             return
@@ -417,16 +426,22 @@ class GameEngine:
         day_record = DayRecord(day=day_num)
         self.state.day_record = day_record
 
-        # Speaking order: sheriff chooses 死左/死右
+        # Speaking order: 有死者以死者为锚（死左/死右）；平安夜以警长为锚（警左/警右）。
+        # 永远不用刀口做锚——那会泄露狼人的目标。
         alive_players = self.state.get_alive_players()
         death_id_for_order = night_deaths[-1] if night_deaths else None
 
+        anchor_id = death_id_for_order
         direction = "right"
         if sheriff and sheriff.alive:
             direction = await self.player_agents[sheriff.player_id].choose_speak_direction(death_id_for_order)
-            self.ui.text(f"警长选择发言方向: {'死左' if direction == 'left' else '死右'}", style="info")
+            if anchor_id is None:
+                anchor_id = sheriff.player_id
+                self.ui.text(f"警长选择发言方向: {'警左' if direction == 'left' else '警右'}（平安夜，以警长为锚）", style="info")
+            else:
+                self.ui.text(f"警长选择发言方向: {'死左' if direction == 'left' else '死右'}", style="info")
 
-        speak_order = self._build_speak_order(alive_players, death_id_for_order, direction)
+        speak_order = self._build_speak_order(alive_players, anchor_id, direction)
 
         # Sheriff speaks last (归票)
         if sheriff and sheriff.alive and sheriff in speak_order:

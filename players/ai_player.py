@@ -129,7 +129,7 @@ class AIPlayer(BasePlayer):
 
     async def act_at_night(self) -> dict:
         if self.role == RoleType.WEREWOLF:
-            return await self._werewolf_night()
+            return await self._werewolf_night()  # 引擎已改走 wolf_suggest/wolf_vote_kill，此分支仅兜底
         elif self.role == RoleType.SEER:
             return await self._seer_night()
         elif self.role == RoleType.WITCH:
@@ -138,6 +138,87 @@ class AIPlayer(BasePlayer):
             return await self._guard_night()
         else:
             return {"action": "none"}
+
+    # ==================== Werewolf Night Discussion ====================
+
+    async def wolf_suggest(self, suggestions: list[dict]) -> dict:
+        """Discussion round: propose a knife target with reasoning, visible to the wolf team."""
+        alive_ids = self.state.get_alive_ids()
+        werewolf_ids = [p.player_id for p in self.state.get_alive_werewolves()]
+        valid_targets = [i for i in alive_ids if i not in werewolf_ids]
+
+        if not valid_targets:
+            return {"target": None, "reasoning": ""}
+
+        teammate_takes = "\n".join(
+            f"狼队友 {s['player_id']} 号建议刀 {s['target']} 号: {s['reasoning'] or '（未给理由）'}"
+            for s in suggestions if s.get("target")
+        ) or "（你是第一个表态的，还没有队友意见）"
+
+        prompt = f"""你是狼人，现在是第 {self.state.day_number} 夜 · 狼队讨论轮。
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以击杀的目标: {valid_targets}
+
+队友意见:
+{teammate_takes}
+
+请给出你的建议刀口和理由（和队友意见不一致时可以讨论、反驳）。也可以暂无倾向。
+
+回复格式:
+REASONING: <你的分析>
+SUGGEST: <建议刀的目标编号，或 0 表示暂无倾向>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        suggest_str = _parse_response(response, "SUGGEST")
+        reasoning = _parse_response(response, "REASONING") or ""
+        try:
+            target = int(suggest_str) if suggest_str else None
+        except ValueError:
+            target = None
+        if target not in valid_targets:
+            target = None
+        return {"target": target, "reasoning": reasoning}
+
+    async def wolf_vote_kill(self, suggestions: list[dict]) -> int:
+        """Final knife vote after the full discussion."""
+        alive_ids = self.state.get_alive_ids()
+        werewolf_ids = [p.player_id for p in self.state.get_alive_werewolves()]
+        valid_targets = [i for i in alive_ids if i not in werewolf_ids]
+
+        if not valid_targets:
+            return 0
+
+        all_takes = "\n".join(
+            f"- {s['player_id']} 号: {'建议刀 ' + str(s['target']) + ' 号' if s.get('target') else '暂无倾向'} — {s['reasoning'] or '（未给理由）'}"
+            for s in suggestions
+        )
+
+        prompt = f"""你是狼人，现在是第 {self.state.day_number} 夜 · 狼队定刀轮。讨论结束，全部意见如下:
+{all_takes}
+
+{_build_game_context(self.state, self.player)}
+{_build_role_context(self.state, self.player)}
+
+可以击杀的目标: {valid_targets}
+
+请投出你最终想刀的目标。综合队友意见，选择对狼队最有利的目标（0 表示跟随多数）。
+
+回复格式:
+REASONING: <你的分析>
+VOTE: <目标玩家编号，或 0>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        vote_str = _parse_response(response, "VOTE")
+        reasoning = _parse_response(response, "REASONING") or ""
+        if reasoning:
+            self._last_vote_reasoning = reasoning
+        try:
+            vote = int(vote_str) if vote_str else 0
+        except ValueError:
+            vote = 0
+        return vote if vote in valid_targets else 0
 
     async def _werewolf_night(self) -> dict:
         alive_ids = self.state.get_alive_ids()
@@ -614,17 +695,21 @@ PASS_TO: <目标玩家编号，或 0 撕警徽>
     # ==================== Sheriff Speaking Direction ====================
 
     async def choose_speak_direction(self, death_player_id: int | None) -> str:
-        """Choose speaking direction: 死左 or 死右."""
-        if death_player_id is None:
-            return "right"
+        """Choose speaking direction. Anchor is the published death (死左/死右);
+        on a peaceful night it's the sheriff themself (警左/警右). Never the knife target."""
+        if death_player_id is not None:
+            anchor_text = f"昨夜死亡: {death_player_id} 号。发言顺序以死者为锚。"
+            options_text = "- 死左: 从死者左手边（编号小的一侧）开始发言\n- 死右: 从死者右手边（编号大的一侧）开始发言"
+        else:
+            anchor_text = "昨晚是平安夜，无人死亡。发言顺序以你（警长）为锚。"
+            options_text = "- 警左: 从你左手边（编号小的一侧）开始发言\n- 警右: 从你右手边（编号大的一侧）开始发言"
 
         prompt = f"""你是警长，现在是第 {self.state.day_number} 天白天。
 {_build_game_context(self.state, self.player)}
-昨夜死亡: {death_player_id} 号
+{anchor_text}
 
 请决定发言顺序：
-- 死左: 从死者左手边（编号小的一侧）开始发言
-- 死右: 从死者右手边（编号大的一侧）开始发言
+{options_text}
 
 回复格式:
 DIRECTION: LEFT / RIGHT
