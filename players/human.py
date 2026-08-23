@@ -91,8 +91,7 @@ class HumanPlayer(BasePlayer):
 
         elif self.role == RoleType.GUARD:
             if self.state.is_first_night and self.state.day_number == 1:
-                self._ui.text("首夜守卫应空守（避免奶穿）", style="info")
-                return {"action": "protect", "target": None}
+                self._ui.text("首夜提示：空守可避免与女巫解药奶穿，但你也可以选择守护（含守自己）", style="info")
 
             last = self.state.guard_last_protected
             valid_targets = [i for i in alive_ids if i != last]

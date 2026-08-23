@@ -352,10 +352,6 @@ ACTION: SAVE / POISON / NOTHING
         }
 
     async def _guard_night(self) -> dict:
-        # 首夜空守：避免与女巫解药冲突导致奶穿
-        if self.state.is_first_night and self.state.day_number == 1:
-            return {"action": "protect", "target": None, "reasoning": "首夜空守，避免奶穿"}
-
         alive_ids = self.state.get_alive_ids()
         last = self.state.guard_last_protected
         valid_targets = [i for i in alive_ids if i != last]
@@ -370,20 +366,22 @@ ACTION: SAVE / POISON / NOTHING
 请选择今夜要守护的目标。考虑:
 - 谁最可能是狼人的击杀目标（预言家、女巫等重要的神职）？
 - 可以守护自己
-- 注意：如果你守护的目标与女巫解药为同一人，该玩家会死亡（奶穿）！
+- 注意：如果你守护的目标与女巫解药为同一人，该玩家会死亡（奶穿）！首夜空守可以规避这一风险，但也会放弃守护
 
 回复格式:
 REASONING: <你的分析>
-PROTECT: <目标玩家编号>
+PROTECT: <目标玩家编号，或 0 表示空守>
 """
         response = await self._chat(self._get_system_prompt(), prompt)
         protect_str = _parse_response(response, "PROTECT")
         reasoning = _parse_response(response, "REASONING") or ""
 
         try:
-            target = int(protect_str) if protect_str else None
+            target = int(protect_str) if protect_str else 0
         except ValueError:
-            target = None
+            target = 0
+        if target not in valid_targets:
+            target = None  # 非法目标（幻觉/连守）按空守处理
 
         return {"action": "protect", "target": target, "reasoning": reasoning, "response": response}
 

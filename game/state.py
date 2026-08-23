@@ -120,6 +120,11 @@ class GameState:
     campaign_speeches: list[Speech] = field(default_factory=list)
     election_summary: Optional[str] = None
 
+    # 竞选被单爆暂停后的续办状态（京城大师赛：单爆暂停竞选，次日续办；双爆吞警徽）
+    election_suspended: bool = False
+    election_pending_candidates: list[int] = field(default_factory=list)  # 仍在警上的候选人
+    election_withdrawn: list[int] = field(default_factory=list)  # 已退水者（失去本环节投票权）
+
     # Werewolf self-detonation (自爆) tracking
     werewolf_exploded_count: int = 0  # count during sheriff election
 

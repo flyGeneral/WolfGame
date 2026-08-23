@@ -81,7 +81,7 @@ class GameEngine:
         role_info = {
             RoleType.WITCH: "解药（救人）+ 毒药（杀人）每夜只用一瓶，12人局全程不可自救",
             RoleType.SEER: "每夜查验一名玩家的身份（好人/狼人）",
-            RoleType.GUARD: "每夜守护一名玩家（首夜空守），不能连守同一人，同守同救=奶穿死亡",
+            RoleType.GUARD: "每夜可守护一名玩家（含首夜、含守自己），不能连守同一人，同守同救=奶穿死亡",
             RoleType.HUNTER: "被刀/被票出局时可开枪带走一人（被毒不能开枪）",
         }
         if human_player.role in role_info:
@@ -169,16 +169,18 @@ class GameEngine:
             if not candidate.is_human:
                 self.ui.print_speech(speech)
 
-        # ③ 退水
+        # ③ 退水（退水者失去本环节投票权，不再进入警下投票名单）
         remaining_candidates: list[Player] = []
+        withdrawn_ids: list[int] = []
         for candidate in on_stage:
             agent = self.player_agents[candidate.player_id]
             withdrew = await agent.withdraw_from_sheriff(campaign_speeches)
             if withdrew:
-                off_stage.append(candidate)  # 退水者加入警下（仍无投票权? 实际退水后也失去投票权）
-                self.logger.log(0, "sheriff", f"{candidate.name} 退水")
+                withdrawn_ids.append(candidate.player_id)
+                self.logger.log(0, "sheriff", f"{candidate.name} 退水（失去投票权）")
             else:
                 remaining_candidates.append(candidate)
+        self.state.election_withdrawn = withdrawn_ids
 
         # If <1 remaining, nobody wins
         if len(remaining_candidates) < 1:
@@ -186,23 +188,94 @@ class GameEngine:
             self.logger.log(0, "sheriff", "所有候选人退水，无人当选警长")
             return False
 
-        # ④ 警下投票（只有警下玩家投票）
-        self.ui.text(f"警下玩家投票（{len(off_stage)} 人）...", style="warn")
-        candidate_ids = [c.player_id for c in remaining_candidates]
-
+        # ④ 警下投票（只有警下玩家投票；退水者无投票权）
         # Check werewolf self-detonation before voting
         if await self._check_werewolf_explode(is_sheriff_phase=True):
-            if self.state.werewolf_exploded_count >= 2:
-                self.ui.text("双爆吞警徽！本局无警长", style="death")
-                self.state.sheriff_id = None
+            self._handle_election_explosion(remaining_candidates)
+            return True  # 自爆吞白天：死讯公布后直接进黑夜
+
+        await self._run_sheriff_ballot(remaining_candidates, campaign_speeches)
+        await asyncio.sleep(0.5)
+        return False
+
+    def _handle_election_explosion(self, remaining_candidates: list[Player]):
+        """警上自爆后的竞选处置（京城大师赛规则）：
+        - 双爆（本局第二狼自爆）→ 吞警徽，本局无警长
+        - 单爆后仅剩一名候选人 → 自动当选
+        - 单爆后仍有 ≥2 候选人 → 竞选暂停，次日天亮公布死讯后续办
+        """
+        if self.state.werewolf_exploded_count >= 2:
+            self.ui.text("双爆吞警徽！本局无警长", style="death")
+            self.state.sheriff_id = None
+            self.state.election_suspended = False
+            self.logger.log(0, "sheriff", "双爆吞警徽，本局无警长")
+            return
+
+        pending_ids = [c.player_id for c in remaining_candidates if c.alive]
+        if len(pending_ids) == 1:
+            self.state.sheriff_id = pending_ids[0]
+            w = self.state.get_player(pending_ids[0])
+            self.ui.print_sheriff_result(pending_ids[0], w.name if w else "")
+            self.logger.log(0, "sheriff", f"自爆后仅剩一名候选人，{w.name if w else pending_ids[0]} 自动当选警长")
+        elif len(pending_ids) == 0:
+            self.state.sheriff_id = None
+            self.logger.log(0, "sheriff", "自爆后无候选人存活，本局无警长")
+        else:
+            self.state.election_suspended = True
+            self.state.election_pending_candidates = pending_ids
+            self.ui.text("狼人自爆，竞选暂停，白天被吞掉进入黑夜；次日天亮公布死讯后竞选继续", style="death")
+            self.logger.log(0, "sheriff", f"狼人自爆，竞选暂停（剩余候选人: {pending_ids}），次日续办")
+
+    async def _resume_sheriff_election(self) -> bool:
+        """续办被单爆暂停的警长竞选（次日天亮、死讯公布之后调用）。
+        不补新上警，直接进入警下投票。返回是否又有狼自爆（吞白天进黑夜）。"""
+        pending_ids = [pid for pid in self.state.election_pending_candidates if self.state.is_alive(pid)]
+
+        if len(pending_ids) <= 1:
+            self.state.election_suspended = False
+            if len(pending_ids) == 1:
+                self.state.sheriff_id = pending_ids[0]
+                w = self.state.get_player(pending_ids[0])
+                self.ui.print_sheriff_result(pending_ids[0], w.name if w else "")
+                self.logger.log(self.state.day_number, "sheriff",
+                                f"竞选续办时仅剩一名候选人，{w.name if w else pending_ids[0]} 自动当选警长")
             else:
-                self.ui.text("狼人自爆，竞选终止", style="death")
-            return True  # 自爆吞白天：竞选作废，死讯公布后直接进黑夜
+                self.state.sheriff_id = None
+                self.ui.print_sheriff_result(None)
+                self.logger.log(self.state.day_number, "sheriff", "候选人全部出局，本局无警长")
+            return False
+
+        self.ui.text(f"📢 昨日竞选被自爆暂停，今日竞选继续（候选人: {pending_ids}，不补新上警）", style="warn")
+        self.logger.log(self.state.day_number, "sheriff", f"竞选续办，候选人: {pending_ids}")
+
+        if await self._check_werewolf_explode(is_sheriff_phase=True):
+            candidates = [self.state.get_player(pid) for pid in pending_ids if self.state.is_alive(pid)]
+            self._handle_election_explosion(candidates)
+            return True
+
+        candidates = [self.state.get_player(pid) for pid in pending_ids if self.state.is_alive(pid)]
+        self.state.election_suspended = False
+        await self._run_sheriff_ballot(candidates, self.state.campaign_speeches)
+        return False
+
+    async def _run_sheriff_ballot(self, remaining_candidates: list[Player], speeches: list[Speech]):
+        """警下投票 + 平票 PK，产出警长。竞选初选与续办共用。"""
+        candidate_ids = [c.player_id for c in remaining_candidates]
+        voters = [p for p in self.state.get_alive_players()
+                  if p.player_id not in candidate_ids
+                  and p.player_id not in self.state.election_withdrawn]
+        self.ui.text(f"警下玩家投票（{len(voters)} 人）...", style="warn")
+
+        def _validate(voter: Player, target: int, valid: list[int]) -> int:
+            if target not in valid:
+                self.logger.log(0, "vote", f"{voter.name} 投票 {target} 号非法（合法: {valid}），转弃票")
+                return 0
+            return target
 
         sheriff_votes: dict[int, int] = {}
-        for p in off_stage:
+        for p in voters:
             agent = self.player_agents[p.player_id]
-            vote_target = await agent.vote_for_sheriff(campaign_speeches, candidate_ids)
+            vote_target = _validate(p, await agent.vote_for_sheriff(speeches, candidate_ids), candidate_ids)
             sheriff_votes[p.player_id] = vote_target
             self.logger.log(0, "sheriff", f"{p.name} 投票给 {vote_target} 号")
 
@@ -213,59 +286,56 @@ class GameEngine:
             if tid > 0:
                 vote_counts[tid] = vote_counts.get(tid, 0) + 1
 
-        if vote_counts:
-            max_votes = max(vote_counts.values())
-            top = [pid for pid, v in vote_counts.items() if v == max_votes]
-
-            if len(top) == 1:
-                self.state.sheriff_id = top[0]
-                winner = self.state.get_player(top[0])
-                self.ui.print_sheriff_result(top[0], winner.name if winner else "")
-                self.logger.log(0, "sheriff", f"{winner.name if winner else top[0]} 当选警长")
-            else:
-                # ⑤ PK: tie → PK speeches → revote
-                self.ui.text("平票！进入PK发言...", style="warn")
-                pk_candidates = [c for c in remaining_candidates if c.player_id in top]
-                pk_speeches: list[Speech] = []
-                for c in pk_candidates:
-                    agent = self.player_agents[c.player_id]
-                    content = await agent.speak_for_sheriff(pk_speeches)
-                    s = Speech(day=0, player_id=c.player_id, player_name=c.name, content=content)
-                    pk_speeches.append(s)
-                    campaign_speeches.append(s)  # also persist PK speeches for AI memory
-                    if not c.is_human:
-                        self.ui.print_speech(s)
-
-                pk_votes: dict[int, int] = {}
-                for p in off_stage:
-                    agent = self.player_agents[p.player_id]
-                    vt = await agent.vote_for_sheriff(pk_speeches, top)
-                    pk_votes[p.player_id] = vt
-                self.ui.print_vote_detail(pk_votes)
-
-                pk_counts: dict[int, int] = {}
-                for tid in pk_votes.values():
-                    if tid > 0:
-                        pk_counts[tid] = pk_counts.get(tid, 0) + 1
-
-                if pk_counts:
-                    pk_max = max(pk_counts.values())
-                    pk_top = [pid for pid, v in pk_counts.items() if v == pk_max]
-                    if len(pk_top) == 1:
-                        self.state.sheriff_id = pk_top[0]
-                        w = self.state.get_player(pk_top[0])
-                        self.ui.print_sheriff_result(pk_top[0], w.name if w else "")
-                        self.logger.log(0, "sheriff", f"{w.name if w else pk_top[0]} 当选警长（PK）")
-                    else:
-                        self.ui.print_sheriff_result(None)
-                        self.logger.log(0, "sheriff", "PK再次平票，警徽流失")
-                else:
-                    self.ui.print_sheriff_result(None)
-        else:
+        if not vote_counts:
             self.ui.print_sheriff_result(None)
+            return
 
-        await asyncio.sleep(0.5)
-        return False
+        max_votes = max(vote_counts.values())
+        top = [pid for pid, v in vote_counts.items() if v == max_votes]
+
+        if len(top) == 1:
+            self.state.sheriff_id = top[0]
+            winner = self.state.get_player(top[0])
+            self.ui.print_sheriff_result(top[0], winner.name if winner else "")
+            self.logger.log(0, "sheriff", f"{winner.name if winner else top[0]} 当选警长")
+            return
+
+        # PK: tie → PK speeches → revote
+        self.ui.text("平票！进入PK发言...", style="warn")
+        pk_candidates = [c for c in remaining_candidates if c.player_id in top]
+        pk_speeches: list[Speech] = []
+        for c in pk_candidates:
+            agent = self.player_agents[c.player_id]
+            content = await agent.speak_for_sheriff(pk_speeches)
+            s = Speech(day=0, player_id=c.player_id, player_name=c.name, content=content)
+            pk_speeches.append(s)
+            speeches.append(s)  # also persist PK speeches for AI memory
+            if not c.is_human:
+                self.ui.print_speech(s)
+
+        pk_votes: dict[int, int] = {}
+        for p in voters:
+            agent = self.player_agents[p.player_id]
+            vt = _validate(p, await agent.vote_for_sheriff(pk_speeches, top), top)
+            pk_votes[p.player_id] = vt
+        self.ui.print_vote_detail(pk_votes)
+
+        pk_counts: dict[int, int] = {}
+        for tid in pk_votes.values():
+            if tid > 0:
+                pk_counts[tid] = pk_counts.get(tid, 0) + 1
+
+        if pk_counts:
+            pk_max = max(pk_counts.values())
+            pk_top = [pid for pid, v in pk_counts.items() if v == pk_max]
+            if len(pk_top) == 1:
+                self.state.sheriff_id = pk_top[0]
+                w = self.state.get_player(pk_top[0])
+                self.ui.print_sheriff_result(pk_top[0], w.name if w else "")
+                self.logger.log(0, "sheriff", f"{w.name if w else pk_top[0]} 当选警长（PK）")
+                return
+        self.ui.print_sheriff_result(None)
+        self.logger.log(0, "sheriff", "PK再次平票，警徽流失")
 
     # ==================== Night Phase ====================
 
@@ -309,6 +379,13 @@ class GameEngine:
                 max_votes = max(werewolf_votes.values())
                 top = [t for t, v in werewolf_votes.items() if v == max_votes]
                 werewolf_target = random.choice(top) if top else None
+            else:
+                # 规则上狼人必须刀人：全员弃刀时随机定刀兜底
+                prey = [p.player_id for p in self.state.get_alive_players() if p.team != Team.EVIL]
+                if prey:
+                    werewolf_target = random.choice(prey)
+                    self.logger.log_night_action(night_num, 0, "狼人定刀",
+                                                  f"狼队全员弃刀，系统随机定刀 {werewolf_target} 号兜底")
 
         # ② Witch (女巫) — 京城大师赛顺序第二
         self.state.night_record = NightRecord(night=night_num, werewolf_target=werewolf_target)
@@ -419,6 +496,24 @@ class GameEngine:
             self.logger.log(day_num, "day", "竞选阶段狼人自爆，白天被吞掉，直接进入黑夜")
             return
 
+        # 竞选被单爆暂停 → 今日续办（京城大师赛：次日天亮公布死讯后竞选继续）
+        if self.state.election_suspended:
+            if await self._resume_sheriff_election():
+                await self._finalize_election()
+                if self.state.check_win():
+                    return
+                self.ui.text("💥 白天被自爆吞掉，跳过发言与投票，直接进入黑夜", style="warn")
+                self.logger.log(day_num, "day", "竞选续办中狼人自爆，白天被吞掉，直接进入黑夜")
+                return
+            await self._finalize_election()
+            if self.state.check_win():
+                return
+            sheriff = None
+            if self.state.sheriff_id:
+                sheriff = self.state.get_player(self.state.sheriff_id)
+                if sheriff and sheriff.alive:
+                    self.ui.text(f"🏅 警长: {sheriff.player_id} 号 {sheriff.name}（1.5票）", style="info")
+
         # Self-detonation check before discussion
         if await self._check_werewolf_explode(is_sheriff_phase=False):
             return
@@ -476,9 +571,13 @@ class GameEngine:
             self.ui.text(f"（警长 {sheriff.player_id} 号投票算 1.5 票）", style="info")
 
         votes: dict[int, int] = {}
+        alive_ids = {p.player_id for p in alive_players}
         for voter in alive_players:
             agent = self.player_agents[voter.player_id]
             vote_target = await agent.vote_at_day(day_record.speeches)
+            if vote_target not in alive_ids:
+                self.logger.log(day_num, "vote", f"{voter.player_id} 号投票 {vote_target} 号非法（不在存活名单），转弃票")
+                vote_target = 0
             vote = Vote(day=day_num, voter_id=voter.player_id, target_id=vote_target)
             day_record.votes.append(vote)
             votes[voter.player_id] = vote_target
@@ -488,17 +587,63 @@ class GameEngine:
                 vote_log += f" [💭 {voting_reasoning}]"
             self.logger.log(day_num, "vote", vote_log)
 
+        def _tally(votes: dict[int, int]) -> dict[int, float]:
+            counts: dict[int, float] = {}
+            for voter_id, target_id in votes.items():
+                if target_id > 0:
+                    weight = 1.5 if (voter_id == self.state.sheriff_id) else 1
+                    counts[target_id] = counts.get(target_id, 0) + weight
+            return counts
+
         # Tally — sheriff 1.5x
-        vote_counts: dict[int, float] = {}
-        for voter_id, target_id in votes.items():
-            if target_id > 0:
-                weight = 1.5 if (voter_id == self.state.sheriff_id) else 1
-                vote_counts[target_id] = vote_counts.get(target_id, 0) + weight
+        vote_counts = _tally(votes)
 
         eliminated_id = None
         if vote_counts:
             max_votes = max(vote_counts.values())
             top_candidates = [pid for pid, count in vote_counts.items() if count == max_votes]
+
+            if len(top_candidates) > 1:
+                # 平票 PK（京城大师赛）：平票者各发言一次 → 其余玩家重投 → 再平则平安日
+                self.ui.text(f"📊 平票！{top_candidates} 进入PK发言，发言后其余玩家重新投票", style="warn")
+                self.logger.log(day_num, "vote", f"放逐平票: {top_candidates}，进入PK")
+                pk_speechers = [p for p in alive_players if p.player_id in top_candidates]
+                for speaker in pk_speechers:
+                    agent = self.player_agents[speaker.player_id]
+                    content = await agent.speak_at_day(day_record.speeches)
+                    speech = Speech(day=day_num, player_id=speaker.player_id, player_name=speaker.name, content=content)
+                    day_record.speeches.append(speech)
+                    self.logger.log(day_num, "day", f"{speaker.name} PK发言: \"{content}\"")
+                    if not speaker.is_human:
+                        self.ui.print_speech(speech)
+
+                pk_votes: dict[int, int] = {}
+                pk_valid = set(top_candidates)
+                for voter in alive_players:
+                    if voter.player_id in pk_valid:
+                        continue  # 平票者不参与重投
+                    agent = self.player_agents[voter.player_id]
+                    vt = await agent.vote_at_day(day_record.speeches)
+                    if vt not in pk_valid:
+                        self.logger.log(day_num, "vote", f"{voter.player_id} 号PK投票 {vt} 号非法，转弃票")
+                        vt = 0
+                    pk_votes[voter.player_id] = vt
+                    self.logger.log(day_num, "vote", f"{voter.player_id} 号PK投票给 {vt} 号" if vt > 0 else f"{voter.player_id} 号PK弃票")
+
+                pk_counts = _tally(pk_votes)
+                self.ui.print_vote_detail(pk_votes)
+                if pk_counts:
+                    pk_max = max(pk_counts.values())
+                    pk_top = [pid for pid, count in pk_counts.items() if count == pk_max]
+                    if len(pk_top) == 1:
+                        top_candidates = pk_top
+                    else:
+                        top_candidates = []
+                        self.ui.text("🕊️ PK再次平票，今日无人出局（平安日），进入黑夜", style="warn")
+                        self.logger.log(day_num, "vote", f"PK再次平票: {pk_top}，无人出局")
+                else:
+                    top_candidates = []
+
             if len(top_candidates) == 1:
                 eliminated_id = top_candidates[0]
                 self.state.kill_player(eliminated_id)
@@ -562,11 +707,9 @@ class GameEngine:
                 self.ui.text(f"💥 {p.player_id} 号狼人自爆！", style="death")
                 self.logger.log(self.state.day_number, "night", f"狼人 {p.player_id} 号自爆出局")
 
-                if is_sheriff_phase:
-                    if self.state.werewolf_exploded_count >= 2:
-                        # 双爆吞警徽
-                        self.logger.log(0, "sheriff", "双爆吞警徽，本局无警长")
-                    # Single explosion: pause election
+                # 自爆的狼若是警长，警徽同样要移交（不能凭空蒸发）
+                if self.state.sheriff_id == p.player_id:
+                    await self._pass_sheriff_badge(p.player_id)
                 return True
         return False
 

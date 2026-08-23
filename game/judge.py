@@ -67,12 +67,13 @@ class Judge:
             self.state.kill_player(guard_target)
             werewolf_kill.add(guard_target)
 
-        # Witch poison (毒药)
+        # Witch poison (毒药) — 目标必须是存活玩家（含女巫自己），否则视为未用药不扣药
         if witch_action == "poison" and self.state.witch_has_poison:
-            if witch_poison_target is not None:
+            if witch_poison_target is not None and self.state.is_alive(witch_poison_target):
                 self.state.witch_has_poison = False
                 self.state.kill_player(witch_poison_target)
-                record.deaths.append(witch_poison_target)
+                if witch_poison_target not in record.deaths:
+                    record.deaths.append(witch_poison_target)
                 # Hunter poisoned by witch cannot shoot
                 target = self.state.get_player(witch_poison_target)
                 if target and target.role == RoleType.HUNTER:
@@ -80,6 +81,8 @@ class Judge:
 
         # Add werewolf kills to deaths
         for pid in werewolf_kill:
+            if pid in record.deaths:
+                continue  # 毒刀同目标/奶穿已计入，去重避免死讯公布两遍
             record.deaths.append(pid)
             # Hunter killed by werewolves CAN shoot (unless also poisoned by witch)
             target = self.state.get_player(pid)
