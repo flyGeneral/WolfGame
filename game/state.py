@@ -127,6 +127,7 @@ class GameState:
 
     # Werewolf self-detonation (自爆) tracking
     werewolf_exploded_count: int = 0  # count during sheriff election
+    exploded_players: list[int] = field(default_factory=list)  # 自爆出局者（公开翻牌，确认为狼人）
 
     # Last words (遗言) tracking
     last_words_given: list[int] = field(default_factory=list)  # players who gave last words

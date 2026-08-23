@@ -31,6 +31,14 @@ def _build_game_context(state: GameState, player: Player) -> str:
     if eliminations:
         lines.append(f"投票出局记录: {eliminations}")
 
+    # 自爆 = 公开翻牌确认狼人
+    if state.exploded_players:
+        lines.append(f"自爆出局（已翻牌，确认为狼人）: {state.exploded_players}")
+
+    out_ids = sorted(set(deaths) | set(eliminations) | set(state.exploded_players))
+    if out_ids:
+        lines.append(f"⚠️ 以上 {out_ids} 号均已出局：严禁再投他们的票，也不要把他们当作存活玩家来分析或归票")
+
     # Cross-day memory #1: day-1 sheriff election (who jumped seer, badge flow, withdrawals).
     if state.election_summary:
         lines.append(f"警长竞选发言摘要:\n{state.election_summary}")
@@ -74,6 +82,14 @@ def _build_role_context(state: GameState, player: Player) -> str:
     elif player.role == RoleType.GUARD:
         if state.guard_last_protected is not None:
             lines.append(f"上一晚守护的玩家: {state.guard_last_protected} 号（不能连续两晚守护同一人）")
+
+    # 好人阵营：确认狼的背书要反噬（盘狼坑），避免从众锁死错误站边
+    if player.role != RoleType.WEREWOLF and state.exploded_players:
+        lines.append(
+            f"盘狼坑提醒: {state.exploded_players} 号自爆翻牌，确认是狼人。"
+            "狼通常只会给狼做身份——回顾这些狼生前力保过谁、给谁发过金水、谁又从他们的死中获利，"
+            "被狼力保过的\"好人\"有重大狼面。不要因为多数人站边同一人就放弃独立怀疑。"
+        )
 
     return "\n".join(lines)
 
@@ -496,7 +512,26 @@ VOTE: <目标玩家编号，或 0 弃票>
         except ValueError:
             vote = 0
 
+        if vote != 0 and vote not in self.state.get_alive_ids():
+            vote = await self._revote_with_feedback(vote, self.state.get_alive_ids(), "白天放逐投票")
         return vote
+
+    async def _revote_with_feedback(self, bad_vote: int, valid: list[int], scene: str) -> int:
+        """LLM 投了已出局/非法目标时，带纠错反馈重问一次；仍非法则弃票。"""
+        prompt = f"""你刚才在{scene}中投给了 {bad_vote} 号，但该玩家已经出局或不在可选范围内，这是废票。
+当前可投目标: {valid}（0 表示弃票）
+请重新投票，只能从上面的可投目标中选择。
+
+回复格式:
+VOTE: <目标玩家编号，或 0 弃票>
+"""
+        response = await self._chat(self._get_system_prompt(), prompt)
+        vote_str = _parse_response(response, "VOTE")
+        try:
+            vote = int(vote_str) if vote_str else 0
+        except ValueError:
+            vote = 0
+        return vote if (vote == 0 or vote in valid) else 0
 
     def _get_last_vote_reasoning(self) -> str:
         return getattr(self, '_last_vote_reasoning', '')
@@ -588,9 +623,11 @@ VOTE: <目标玩家编号>
         response = await self._chat(self._get_system_prompt(), prompt)
         vote_str = _parse_response(response, "VOTE")
         try:
-            vote = int(vote_str) if vote_str else candidates[0]
+            vote = int(vote_str) if vote_str else 0
         except ValueError:
-            vote = candidates[0]
+            vote = 0
+        if vote not in candidates:
+            vote = await self._revote_with_feedback(vote if vote else 0, candidates, "警长竞选投票")
         return vote
 
     # ==================== Self-detonation (自爆) ====================
@@ -722,12 +759,12 @@ DIRECTION: LEFT / RIGHT
         """Hunter chooses a target to shoot when eliminated."""
         alive_ids = self.state.get_alive_ids()
 
-        prompt = f"""你是猎人，你被淘汰了！现在可以开枪带走一名玩家。
+        prompt = f"""你是猎人，你出局了！现在可以开枪带走一名玩家（被刀、被投票出局都能开枪）。
 {_build_game_context(self.state, self.player)}
 
 可以选择的目标: {alive_ids}
 
-请选择开枪带走的目标。如果你不想开枪，输入 0。
+请选择开枪带走的目标。开枪是猎人的职责：你死后狼人会继续利用你的枪口沉默，只要场上有明显狼面或你生前最怀疑的人，就应该果断开枪带走他。只有在完全无法判断时才选择不开枪（输入 0）。
 
 回复格式:
 REASONING: <你的分析>
@@ -740,5 +777,8 @@ SHOOT: <目标玩家编号，或 0 不开枪>
             target = int(shoot_str) if shoot_str else None
         except ValueError:
             target = None
+
+        if target is not None and target != 0 and target not in alive_ids:
+            target = None  # 非法目标（幻觉）视为不开枪，交给引擎兜底
 
         return target

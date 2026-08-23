@@ -704,6 +704,7 @@ class GameEngine:
             if will_explode:
                 self.state.kill_player(p.player_id)
                 self.state.werewolf_exploded_count += 1
+                self.state.exploded_players.append(p.player_id)  # 自爆=公开翻牌，AI 上下文需要知道
                 self.ui.text(f"💥 {p.player_id} 号狼人自爆！", style="death")
                 self.logger.log(self.state.day_number, "night", f"狼人 {p.player_id} 号自爆出局")
 
