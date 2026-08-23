@@ -31,6 +31,14 @@ def _build_game_context(state: GameState, player: Player) -> str:
     if eliminations:
         lines.append(f"投票出局记录: {eliminations}")
 
+    # Per-voter 放逐票型：AI 核对"谁投了谁"类陈述的事实依据，避免凭印象争吵
+    for dr in state.day_history:
+        if dr.votes:
+            detail = "、".join(
+                f"{v.voter_id}→{v.target_id if v.target_id > 0 else '弃票'}" for v in dr.votes
+            )
+            lines.append(f"第{dr.day}天放逐票型（投票者→对象）: {detail}")
+
     # 自爆 = 公开翻牌确认狼人
     if state.exploded_players:
         lines.append(f"自爆出局（已翻牌，确认为狼人）: {state.exploded_players}")
@@ -138,6 +146,10 @@ class AIPlayer(BasePlayer):
             f"发言要简短（2-5句话），用中文。\n"
             f"【重要】发言和推理中提到任何玩家，一律用座位编号称呼（如「3号」「7号」），"
             f"绝对不要使用玩家的中文姓名——大家只记编号，用名字听众无法对应。\n"
+            f"【事实核对】涉及「谁投了谁」「谁已出局」的陈述，必须以上下文中的放逐票型和出局记录为准，"
+            f"先核对再下结论；别人发言与此矛盾时指出矛盾，而不是跟风复读错误的\"事实\"。\n"
+            f"【逻辑边界】只有预言家本人知道自己查验过谁；普通玩家不可能知道「自己是否被查验过」这类信息，"
+            f"严禁把不可能知道的信息当作论据。\n"
             f"严格按照要求的格式输出回复。"
         )
 
