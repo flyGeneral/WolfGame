@@ -14,22 +14,37 @@ def _build_game_context(state: GameState, player: Player) -> str:
     """Build game context visible to this player."""
     lines = []
     lines.append(f"当前是第 {state.day_number} 天")
-    lines.append(f"存活玩家: {state.get_alive_ids()}")
+    alive_ids = state.get_alive_ids()
+    lines.append(f"存活玩家（共{len(alive_ids)}人，只有他们能发言/投票/被投票）: {alive_ids}")
 
-    # Public night history (deaths only, no role-specific info)
-    deaths = []
+    # 出局记录：逐人标明出局方式，避免 AI 搞错"谁走了"
+    out_notes: list[str] = []
+    seen_out: set[int] = set()
     for nr in state.night_history:
-        deaths.extend(nr.deaths)
-    if deaths:
-        lines.append(f"夜晚出局记录: {deaths}")
-
-    # Public day history (who was eliminated by vote)
-    eliminations = []
+        for pid in nr.deaths:
+            if pid not in seen_out:
+                seen_out.add(pid)
+                out_notes.append(f"{pid}号(第{nr.night}夜死亡)")
     for dr in state.day_history:
-        if dr.eliminated:
-            eliminations.append(dr.eliminated)
-    if eliminations:
-        lines.append(f"投票出局记录: {eliminations}")
+        if dr.eliminated and dr.eliminated not in seen_out:
+            seen_out.add(dr.eliminated)
+            out_notes.append(f"{dr.eliminated}号(第{dr.day}天被投票放逐)")
+    for pid in state.exploded_players:
+        if pid not in seen_out:
+            seen_out.add(pid)
+            out_notes.append(f"{pid}号(自爆出局,已翻牌确认狼人)")
+    if out_notes:
+        lines.append("已出局: " + "、".join(out_notes))
+        lines.append(f"⚠️ 以上 {sorted(seen_out)} 号均已出局：严禁再投他们的票、严禁把他们当作存活玩家讨论")
+
+    # 最近一夜死讯单列：这是唯一事实，防止臆测"某重要角色昨晚被刀"的剧本
+    if state.night_history:
+        last_night = state.night_history[-1]
+        if last_night.deaths:
+            lines.append(
+                f"第{last_night.night}夜死讯（已公布）: {last_night.deaths}"
+                "——昨夜死者以此名单为准，不在此名单上的玩家昨夜都没有死"
+            )
 
     # Per-voter 放逐票型：AI 核对"谁投了谁"类陈述的事实依据，避免凭印象争吵
     for dr in state.day_history:
@@ -38,14 +53,6 @@ def _build_game_context(state: GameState, player: Player) -> str:
                 f"{v.voter_id}→{v.target_id if v.target_id > 0 else '弃票'}" for v in dr.votes
             )
             lines.append(f"第{dr.day}天放逐票型（投票者→对象）: {detail}")
-
-    # 自爆 = 公开翻牌确认狼人
-    if state.exploded_players:
-        lines.append(f"自爆出局（已翻牌，确认为狼人）: {state.exploded_players}")
-
-    out_ids = sorted(set(deaths) | set(eliminations) | set(state.exploded_players))
-    if out_ids:
-        lines.append(f"⚠️ 以上 {out_ids} 号均已出局：严禁再投他们的票，也不要把他们当作存活玩家来分析或归票")
 
     # Cross-day memory #1: day-1 sheriff election (who jumped seer, badge flow, withdrawals).
     if state.election_summary:
@@ -70,8 +77,8 @@ def _build_role_context(state: GameState, player: Player) -> str:
     if player.role == RoleType.WEREWOLF:
         fellow_wolves = [p.player_id for p in state.get_alive_werewolves() if p.player_id != player.player_id]
         all_wolves = [p.player_id for p in state.get_werewolves()]
-        lines.append(f"你的狼队友是: {all_wolves}")
-        lines.append(f"存活的狼队友: {fellow_wolves}")
+        lines.append(f"你所在的狼队成员: {all_wolves}（其中 {player.player_id} 号就是你自己，不要把自己当成队友去讨论）")
+        lines.append(f"除你以外的存活狼队友: {fellow_wolves}")
 
     elif player.role == RoleType.SEER:
         checks = []
@@ -148,6 +155,9 @@ class AIPlayer(BasePlayer):
             f"绝对不要使用玩家的中文姓名——大家只记编号，用名字听众无法对应。\n"
             f"【事实核对】涉及「谁投了谁」「谁已出局」的陈述，必须以上下文中的放逐票型和出局记录为准，"
             f"先核对再下结论；别人发言与此矛盾时指出矛盾，而不是跟风复读错误的\"事实\"。\n"
+            f"【存活状态】谁活着、谁死了只能以上下文「存活玩家」名单、出局记录和夜死讯为准："
+            f"名单里的一定活着（哪怕所有人都说他\"昨晚走了\"，那也是谣言，你应当场指出）；"
+            f"名单外的一定已出局。夜里谁死了以死讯名单为准，不要臆测\"预言家/神职昨晚被刀\"之类的剧本。\n"
             f"【逻辑边界】只有预言家本人知道自己查验过谁；普通玩家不可能知道「自己是否被查验过」这类信息，"
             f"严禁把不可能知道的信息当作论据。\n"
             f"严格按照要求的格式输出回复。"
